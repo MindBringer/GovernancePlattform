@@ -1,0 +1,9 @@
+/node_modules/
+/lib/
+/lib-commonjs/
+/dist/
+/release/
+/temp/
+/coverage/
+/sharepoint/solution/
+/config/serve.json

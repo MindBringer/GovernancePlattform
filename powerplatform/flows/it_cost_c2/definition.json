@@ -1,0 +1,95 @@
+{
+  "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+  "contentVersion": "0.1.0.0",
+  "parameters": {
+    "$connections": {"type": "Object"},
+    "C2Site": {"type": "String"},
+    "C2Library": {"type": "String"},
+    "C2IntakeUri": {"type": "String"},
+    "C2Token": {"type": "SecureString"}
+  },
+  "triggers": {
+    "Invoice_Upload_Or_Change": {
+      "type": "ApiConnection",
+      "recurrence": {"frequency": "Minute", "interval": 5},
+      "splitOn": "@triggerBody()?['value']",
+      "conditions": [
+        {"expression": "@and(equals(triggerBody()?['{IsFolder}'], false), endsWith(toLower(coalesce(triggerBody()?['{FilenameWithExtension}'], '')), '.pdf'))"}
+      ],
+      "inputs": {
+        "host": {"connection": {"name": "@parameters('$connections')['sharepointonline']['connectionId']"}},
+        "method": "get",
+        "path": "/datasets/@{encodeURIComponent(encodeURIComponent(parameters('C2Site')))}/tables/@{encodeURIComponent(encodeURIComponent(parameters('C2Library')))}/onupdatedfileitems"
+      }
+    }
+  },
+  "actions": {
+    "Read_Metadata_Before": {
+      "type": "ApiConnection",
+      "inputs": {
+        "host": {"connection": {"name": "@parameters('$connections')['sharepointonline']['connectionId']"}},
+        "method": "get",
+        "path": "/datasets/@{encodeURIComponent(encodeURIComponent(parameters('C2Site')))}/files/@{encodeURIComponent(encodeURIComponent(triggerBody()?['{Identifier}']))}"
+      },
+      "runAfter": {}
+    },
+    "Read_Original": {
+      "type": "ApiConnection",
+      "inputs": {
+        "host": {"connection": {"name": "@parameters('$connections')['sharepointonline']['connectionId']"}},
+        "method": "get",
+        "path": "/datasets/@{encodeURIComponent(encodeURIComponent(parameters('C2Site')))}/files/@{encodeURIComponent(encodeURIComponent(triggerBody()?['{Identifier}']))}/content",
+        "queries": {"inferContentType": true}
+      },
+      "runtimeConfiguration": {"secureData": {"properties": ["outputs"]}},
+      "runAfter": {"Read_Metadata_Before": ["Succeeded"]}
+    },
+    "Read_Metadata_After": {
+      "type": "ApiConnection",
+      "inputs": {
+        "host": {"connection": {"name": "@parameters('$connections')['sharepointonline']['connectionId']"}},
+        "method": "get",
+        "path": "/datasets/@{encodeURIComponent(encodeURIComponent(parameters('C2Site')))}/files/@{encodeURIComponent(encodeURIComponent(triggerBody()?['{Identifier}']))}"
+      },
+      "runAfter": {"Read_Original": ["Succeeded"]}
+    },
+    "Require_Stable_ETag": {
+      "type": "If",
+      "expression": "@and(not(empty(body('Read_Metadata_Before')?['ETag'])), equals(body('Read_Metadata_Before')?['ETag'], body('Read_Metadata_After')?['ETag']))",
+      "actions": {
+        "Stage_Proposal": {
+          "type": "Http",
+          "inputs": {
+            "method": "POST",
+            "uri": "@parameters('C2IntakeUri')",
+            "headers": {"Content-Type": "application/json", "X-C2-Token": "@parameters('C2Token')"},
+            "body": {
+              "source": {
+                "site": "@parameters('C2Site')",
+                "library": "@parameters('C2Library')",
+                "item": "@string(triggerBody()?['ID'])",
+                "version": "@body('Read_Metadata_After')?['ETag']",
+                "url": "@triggerBody()?['{Link}']"
+              },
+              "pdf_base64": "@body('Read_Original')?['$content']"
+            },
+            "retryPolicy": {"type": "exponential", "count": 3, "interval": "PT10S"}
+          },
+          "runtimeConfiguration": {"secureData": {"properties": ["inputs", "outputs"]}},
+          "runAfter": {}
+        }
+      },
+      "else": {
+        "actions": {
+          "Await_New_Version": {
+            "type": "Terminate",
+            "inputs": {"runStatus": "Failed", "runError": {"code": "C2_SOURCE_CHANGED", "message": "The source ETag is missing or changed. Re-read from the current library item."}},
+            "runAfter": {}
+          }
+        }
+      },
+      "runAfter": {"Read_Metadata_After": ["Succeeded"]}
+    }
+  },
+  "outputs": {}
+}
