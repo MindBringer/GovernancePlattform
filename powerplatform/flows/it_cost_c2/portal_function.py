@@ -20,7 +20,8 @@ MAX_REQUEST_BYTES = 110_000
 
 
 def response(payload, status=200):
-    return func.HttpResponse(json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False),
+    body = {name: value for name, value in payload.items() if value is not None}
+    return func.HttpResponse(json.dumps(body, ensure_ascii=False, separators=(",", ":"), allow_nan=False),
                              status_code=status, mimetype="application/json", charset="utf-8",
                              headers={"Cache-Control": "no-store"})
 

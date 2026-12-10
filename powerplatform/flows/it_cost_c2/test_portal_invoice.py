@@ -18,7 +18,7 @@ from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 from build_portal_flows import Bindings, build_portal_flows, connector
 from package_portal_service import package
 from portal_extract import read_original
-from portal_function import recover_intake
+from portal_function import recover_intake, response
 from portal_review import Inventory, InvalidDecision, apply_decision, assess, bind, publication_packet
 
 SITE = "https://example.sharepoint.com/sites/Acceptance"
@@ -101,6 +101,10 @@ class PortalReviewTest(unittest.TestCase):
             collect_call.assert_called_once_with(graph,scope,17)
             with self.assertRaises(InvalidDecision):
                 recover_intake({"sourceUrl":"https://other.invalid/bill.xml"},graph,scope)
+
+    def test_optional_connector_objects_are_omitted_until_available(self):
+        result = response({"status":"In Prüfung","draft":{"version":"sample"},"packet":None})
+        self.assertEqual(json.loads(result.get_body()),{"status":"In Prüfung","draft":{"version":"sample"}})
 
     def test_partial_archive_goes_to_it_and_exact_duplicate_is_still_classified(self):
         draft, _, _ = approved_example()

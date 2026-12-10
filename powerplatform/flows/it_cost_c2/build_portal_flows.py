@@ -530,7 +530,7 @@ def publication_flow(settings):
     stages["Resolve_Publication_Actor"] = human
     runtime_source = {"draft":f"@json({case}?['InvoiceDraft'])","packet":"@" + PACKET,
                       "authority":f"@{job}?['Authority']",
-                      "actor":f"@if({is_it},body('Read_Approver_Profile')?['id'],null)",
+                      "actor":f"@if({is_it},body('Read_Approver_Profile')?['id'],'')",
                       "resume":f"@not(empty(json(coalesce({job}?['Receipt'],'{{}}'))?['attempt']))"}
     stages.update({
         "Verify_Current_Original":service(settings,"Verify_Current_Original","publication",{**runtime_source,"beforeWorkbook":True},"Resolve_Publication_Actor"),
