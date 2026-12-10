@@ -2,7 +2,7 @@
 
 import argparse
 from pathlib import Path
-from zipfile import ZIP_DEFLATED, ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 ROOT = Path(__file__).resolve().parents[3]
 MODULES = (
@@ -18,9 +18,16 @@ from portal_function import app
 
 def package(output):
     with ZipFile(output, "w", ZIP_DEFLATED) as bundle:
-        bundle.writestr("function_app.py", BOOTSTRAP)
-        bundle.writestr("host.json", '{"version":"2.0","functionTimeout":"00:03:00"}')
-        bundle.writestr("requirements.txt", (Path(__file__).with_name("portal-requirements.txt")).read_text())
+        runtime_files = {
+            "function_app.py": BOOTSTRAP,
+            "host.json": '{"version":"2.0","functionTimeout":"00:03:00"}',
+            "requirements.txt": Path(__file__).with_name("portal-requirements.txt").read_text(),
+        }
+        for name, contents in runtime_files.items():
+            entry = ZipInfo(name)
+            entry.create_system = 3
+            entry.external_attr = 0o100644 << 16
+            bundle.writestr(entry, contents, compress_type=ZIP_DEFLATED)
         for name in ("it-cost-review.yaml", "it-cost-c2.yaml"):
             bundle.write(ROOT / "architecture" / name, f"architecture/{name}")
         for module in MODULES:

@@ -174,6 +174,8 @@ class PortalReviewTest(unittest.TestCase):
             package(path)
             with ZipFile(path) as archive:
                 files=set(archive.namelist())
+                for entry in ("function_app.py", "host.json", "requirements.txt"):
+                    self.assertEqual(archive.getinfo(entry).external_attr >> 16, 0o100644)
                 self.assertIn("function_app.py",files)
                 self.assertIn("architecture/it-cost-review.yaml",files)
                 self.assertIn("powerplatform/flows/it_cost_c2/portal_function.py",files)
