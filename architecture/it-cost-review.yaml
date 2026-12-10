@@ -1,0 +1,132 @@
+{
+  "schemaVersion": 1,
+  "ruleVersion": "IT-Kosten-1.0",
+  "currency": "EUR",
+  "lists": {
+    "review": {
+      "name": "ITKostenRechnungspruefung",
+      "key": "ImportKey",
+      "fields": {
+        "SourceItemId": "Number",
+        "InvoiceDraft": "Note",
+        "IntakeStatus": "Text",
+        "ReleaseStatus": "Text",
+        "Resolution": "Note",
+        "ActiveRequest": "Text"
+      }
+    },
+    "decisions": {
+      "name": "ITKostenPruefentscheidungen",
+      "key": "RequestKey",
+      "fields": {
+        "RequestKey": "Text",
+        "ReviewCaseId": "Number",
+        "ExpectedVersion": "Text",
+        "Decision": "Text",
+        "Changes": "Note",
+        "ResultState": "Text",
+        "ResultMessage": "Note"
+      },
+      "access": {
+        "IT": [
+          "read",
+          "add"
+        ],
+        "automation": [
+          "read",
+          "add",
+          "edit"
+        ]
+      }
+    },
+    "releases": {
+      "name": "ITKostenUebernahme",
+      "key": "ReleaseKey",
+      "fields": {
+        "ReleaseKey": "Text",
+        "ReviewCaseId": "Number",
+        "ExpectedVersion": "Text",
+        "DecisionRequestId": "Number",
+        "Authority": "Text",
+        "State": "Text",
+        "Packet": "Note",
+        "Receipt": "Note",
+        "DecisionSnapshot": "Note"
+      },
+      "access": {
+        "IT": [
+          "read"
+        ],
+        "automation": [
+          "read",
+          "add",
+          "edit"
+        ]
+      }
+    }
+  },
+  "limits": {
+    "lines": 100,
+    "pages": 100,
+    "pdfBytes": 33554432,
+    "xmlBytes": 2097152,
+    "draftBytes": 52000
+  },
+  "automatic": {
+    "methods": [
+      "structured",
+      "vendor-layout"
+    ],
+    "rules": [
+      "RLDATIX-WARTUNG",
+      "WENDMAX-ZUGANG",
+      "TELEKOM-LEISTUNG",
+      "NTS-WARTUNG",
+      "NTS-LIZENZ",
+      "NTS-DIENST",
+      "AMAZON-HARDWARE"
+    ]
+  },
+  "intakeStates": [
+    "Eingegangen",
+    "In Prüfung",
+    "Freigabebereit",
+    "Dublette",
+    "Kein Rechnungsbeleg",
+    "Technischer Fehler"
+  ],
+  "releaseStates": [
+    "Vorgemerkt",
+    "Wird übernommen",
+    "Veröffentlicht",
+    "Übernahmefehler",
+    "Abgelehnt"
+  ],
+  "decisions": [
+    "save",
+    "approve",
+    "reject",
+    "retry"
+  ],
+  "components": [
+    "Backup (Veeam-Lizenzen)",
+    "Böttcher AG",
+    "CKW Computer & Büro",
+    "DATEV eG",
+    "DBN - Grundkosten",
+    "DBN - Verbindungen",
+    "Darktrace",
+    "DotNetFabrik",
+    "Galaxus",
+    "M365-Lizenzen",
+    "NTS Apollo - Dienstleistung",
+    "NTS Apollo - Lizenz",
+    "NTS Apollo - Wartung",
+    "RLDatix",
+    "Telekom",
+    "Tungsten Automation Ten",
+    "Visio-Lizenzen",
+    "WendMAX",
+    "Amazon"
+  ]
+}

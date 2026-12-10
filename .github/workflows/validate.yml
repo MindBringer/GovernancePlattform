@@ -29,3 +29,30 @@ jobs:
 
       - name: Test BIA lifecycle, evidence and revision conflicts
         run: python3 tests/test_business_continuity_write_flow.py
+
+  invoice-review:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install invoice analyzer dependencies
+        run: python3 -m pip install -r powerplatform/flows/it_cost_c2/portal-requirements.txt openpyxl==3.1.5
+      - name: Test rules, Flow graphs, and workbook contract
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          python3 -m unittest discover -s powerplatform/flows/it_cost_c2 -p 'test_*.py'
+          python3 powerplatform/flows/it_cost_c2/package_portal_service.py /tmp/governance-invoice-service.zip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: sharepoint/invoice-review/package-lock.json
+      - name: Package and test the SharePoint review web part
+        working-directory: sharepoint/invoice-review
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+          node --test test/*.test.mjs

@@ -1,0 +1,44 @@
+{
+  "categories": [
+    "Backup und Archivierung",
+    "Cloud und Hosting",
+    "Dienstleistung",
+    "Hardware",
+    "IT-Sicherheit",
+    "Internet und Telefonie",
+    "Lizenzkosten",
+    "Verbrauch und Versand",
+    "Wartung"
+  ],
+  "components": [
+    "Amazon",
+    "Backup (Veeam-Lizenzen)",
+    "Böttcher AG",
+    "CKW Computer & Büro",
+    "DATEV eG",
+    "DBN - Grundkosten",
+    "DBN - Verbindungen",
+    "Darktrace",
+    "DotNetFabrik",
+    "Galaxus",
+    "M365-Lizenzen",
+    "NTS Apollo - Dienstleistung",
+    "NTS Apollo - Lizenz",
+    "NTS Apollo - Wartung",
+    "RLDatix",
+    "Telekom",
+    "Tungsten Automation Ten",
+    "Visio-Lizenzen",
+    "WendMAX"
+  ],
+  "recurrences": [
+    "Einmalig",
+    "Halbjährlich",
+    "Jährlich",
+    "Mengenabhängig",
+    "Monatlich",
+    "Quartalsweise",
+    "Variabel",
+    "Wiederkehrend"
+  ]
+}

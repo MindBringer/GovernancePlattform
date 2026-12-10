@@ -1,0 +1,350 @@
+import { BaseClientSideWebPart } from '@microsoft/sp-webpart-base';
+import { IPropertyPaneConfiguration, PropertyPaneTextField } from '@microsoft/sp-property-pane';
+import { asDraft, Decision, Draft, Editable, Issue, parseMoney, portalUrl, ReviewItem } from './model';
+import { ReviewClient } from './reviewClient';
+import choices from './costChoices.json';
+import styles from './InvoiceReviewWebPart.module.scss';
+
+interface Properties { reviewListId: string; decisionListId: string }
+type Field = [key: string, label: string, type: string, options?: readonly string[]];
+type View = { item: ReviewItem; draft?: Draft; changed: boolean; note: string; acknowledged: Set<string> };
+const headerFields: Field[] = [
+  ['vendor', 'Lieferant', 'text'], ['buyer', 'Rechnungsempfänger', 'text'], ['number', 'Rechnungsnummer', 'text'],
+  ['date', 'Rechnungsdatum', 'date'], ['due', 'Fällig am, falls im Beleg angegeben', 'date'], ['currency', 'Währung', 'text'],
+  ['net_cents', 'Netto (€)', 'money'], ['tax_cents', 'Umsatzsteuer (€)', 'money'], ['gross_cents', 'Brutto (€)', 'money']
+];
+const positionFields: Field[] = [
+  ['label','Leistung oder Artikel','text'], ['quantity','Menge','decimal'], ['unit_cents','Einzelpreis netto (€)','money'],
+  ['net_cents','Positionsnetto (€)','money'], ['tax_percent','Umsatzsteuer (%)','decimal'],
+  ['start','Leistungsbeginn','date'], ['end','Leistungsende','date'],
+  ['category','Kostenkategorie','select',choices.categories], ['component','Kostenbaustein','select',choices.components],
+  ['recurrence','Wiederholung','select',choices.recurrences]
+];
+const confirmCodes = new Set(['PERIOD_CONFLICT','POSSIBLE_OVERLAP','DOCUMENT_TYPE','LOW_CONFIDENCE','SOURCE_CONFLICT']);
+
+function element<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string, className?: string): HTMLElementTagNameMap[K] {
+  const node = document.createElement(tag);
+  if (text) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+function button(label: string, action: () => void, primary = false): HTMLButtonElement {
+  const node = element('button', label, primary ? styles.primary : styles.button);
+  node.type = 'button';
+  node.addEventListener('click', action);
+  return node;
+}
+
+export default class InvoiceReviewWebPart extends BaseClientSideWebPart<Properties> {
+  private client?: ReviewClient;
+  private canDecide = false;
+  private busy = false;
+  private view?: View;
+  private items: ReviewItem[] = [];
+  private live = element('p', '', styles.status);
+  private list = element('nav', '', styles.list);
+  private details = element('section', '', styles.details);
+  private revision = 0;
+  private watch?: ReturnType<typeof setTimeout>;
+  private waitingFor?: number;
+
+  public render(): void {
+    this.stopPolling();
+    this.waitingFor = undefined;
+    this.revision++;
+    this.live.setAttribute('role','status');
+    this.list.setAttribute('aria-label','Rechnungen');
+    const page = element('div', undefined, styles.page);
+    const toolbar = element('div', undefined, styles.toolbar);
+    toolbar.append(element('h2','Rechnungsprüfung'), button('Status aktualisieren', () => { this.watchTask(this.refresh()); }));
+    page.append(toolbar, this.live);
+    const layout = element('div', undefined, styles.layout);
+    layout.append(this.list, this.details);
+    page.append(layout);
+    this.domElement.replaceChildren(page);
+    try {
+      this.client = new ReviewClient(this.context.spHttpClient, this.context.pageContext.web.absoluteUrl,
+        this.properties.reviewListId, this.properties.decisionListId);
+      this.watchTask(this.refresh());
+    } catch (error) {
+      this.status(error);
+    }
+  }
+
+  private watchTask(task: Promise<void>): void {
+    task.catch(error => this.status(error));
+  }
+
+  private status(value: unknown): void {
+    this.live.textContent = value instanceof Error ? value.message : String(value);
+  }
+
+  private async refresh(silent = false): Promise<void> {
+    if (!this.client) return;
+    const turn = ++this.revision;
+    try {
+      const [items, permitted] = await Promise.all([this.client.cases(), this.client.canDecide()]);
+      if (turn !== this.revision) return;
+      this.items = items;
+      this.canDecide = permitted;
+      const selected = this.view ? items.find(row => row.Id === this.view?.item.Id) : items[0];
+      if (selected && !this.view?.changed) this.select(selected, false);
+      if (!selected && !this.view?.changed) {
+        this.view = undefined;
+        this.details.replaceChildren();
+      }
+      this.renderList();
+      if (!silent) this.status(items.length ? '' : 'Es liegen noch keine Rechnungen zur Prüfung vor.');
+    } catch (error) {
+      if (turn === this.revision) this.status(error);
+    }
+  }
+
+  private renderList(): void {
+    const requests = element('ul');
+    this.items.forEach(row => {
+      const entry = element('li');
+      const control = button(row.Title, () => this.select(row, true));
+      if (row.Id === this.view?.item.Id) control.setAttribute('aria-current','true');
+      entry.append(control, element('small', row.ReleaseStatus || row.IntakeStatus || row.ReviewState));
+      requests.append(entry);
+    });
+    this.list.replaceChildren(requests);
+  }
+
+  private select(row: ReviewItem, userAction: boolean): void {
+    if (userAction && this.view?.changed && !window.confirm('Ungespeicherte Eingaben in diesem Prüffall verwerfen?')) return;
+    this.stopPolling();
+    this.view = { item: row, draft: asDraft(row), note: '', acknowledged: new Set<string>(), changed: false };
+    this.draw();
+    if (userAction) this.renderList();
+  }
+
+  private makeEditor(target: Editable, fields: Field[], path: string, messages: Issue[],
+    evidence: Record<string, string>, disabled: boolean): HTMLElement {
+    const section = element('div', undefined, styles.formGrid);
+    fields.forEach(([key, title, type, options]) => {
+      const label = element('label', undefined, styles.field);
+      label.append(element('span', title));
+      const control = type === 'select' ? element('select') : element('input');
+      if (control instanceof HTMLSelectElement) {
+        control.append(new Option('Auswählen', ''));
+        options?.forEach(value => control.append(new Option(value, value)));
+      } else {
+        control.type = type === 'date' ? 'date' : 'text';
+        if (type === 'money' || type === 'decimal') control.inputMode = 'decimal';
+      }
+      const current = target[key];
+      control.value = current === null || current === undefined ? '' :
+        (type === 'money' ? (Number(current) / 100).toFixed(2).replace('.', ',') : String(current));
+      control.disabled = disabled;
+      const fieldPath = path + '.' + key;
+      const notes = messages.filter(message => message.field === fieldPath);
+      if (notes.length) {
+        control.setAttribute('aria-invalid', 'true');
+        label.append(control, element('small', notes.map(message => message.message).join(' '), styles.problem));
+      } else {
+        label.append(control);
+        if (evidence[fieldPath]) label.append(element('small', 'Erkannt aus ' + evidence[fieldPath]));
+      }
+      control.addEventListener('input', () => {
+        target[key] = type === 'money' ? parseMoney(control.value) : control.value;
+        if (type === 'money' && control instanceof HTMLInputElement) {
+          control.setCustomValidity(control.value && target[key] === undefined ? 'Gültigen Eurobetrag eingeben.' : '');
+          control.reportValidity();
+        }
+        if (this.view) this.view.changed = true;
+        this.updateApproveLabel();
+      });
+      section.append(label);
+    });
+    return section;
+  }
+
+  private updateApproveLabel(): void {
+    const approve = this.details.querySelector<HTMLButtonElement>('[data-approve]');
+    if (approve) approve.textContent = this.view?.changed ? 'Speichern und freigeben' : 'Freigeben';
+  }
+
+  private draw(): void {
+    this.details.replaceChildren();
+    if (!this.view) return;
+    const { item, draft } = this.view;
+    const state = item.ReleaseStatus || item.IntakeStatus || item.ReviewState || 'Eingegangen';
+    const resolved = ['Veröffentlicht', 'Abgelehnt', 'Dublette', 'Kein Rechnungsbeleg', 'Vorgemerkt', 'Wird übernommen'].indexOf(state) >= 0;
+    const disabled = !this.canDecide || this.busy || resolved;
+    this.details.append(element('h3', draft?.invoice.number?.toString() || item.Title), element('p', state, styles.status));
+    const resolution = item.Resolution || item.ReviewPublicationResult || item.ReviewReason;
+    if (resolution) this.details.append(element('p', resolution));
+    const split = element('div', undefined, styles.split);
+    const preview = element('section', undefined, styles.preview);
+    preview.append(element('h4','Originalbeleg'));
+    const site = this.context.pageContext.web.absoluteUrl;
+    const previewHref = portalUrl(site, item.ReviewSourcePreview, true);
+    const documentHref = portalUrl(site, item.SourceInvoice?.Url);
+    const href = previewHref || (documentHref && documentHref.toLowerCase().endsWith('.pdf') ? documentHref : undefined);
+    if (href) {
+      const frame = element('iframe', undefined, styles.frame);
+      frame.title = 'Geschützte Vorschau des Originalbelegs';
+      frame.src = href;
+      preview.append(frame);
+    }
+    if (documentHref) {
+      const link = element('a','Original in SharePoint öffnen');
+      link.href = documentHref;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      preview.append(link);
+    }
+    const editor = element('form', undefined, styles.editor);
+    editor.addEventListener('submit', event => event.preventDefault());
+    split.append(preview, editor);
+    this.details.append(split);
+    if (!draft || !item.InvoiceDraft) {
+      editor.append(element('p', state === 'Technischer Fehler' ? 'Der Beleg konnte noch nicht gelesen werden.' :
+        'Der bestehende Beleg kann für diese Prüfansicht aufbereitet werden.'));
+      if (!disabled && (item.ActiveRequest || item.ProposalVersion)) {
+        editor.append(button('Vorschlag aufbereiten', () => { this.watchTask(this.submit('retry')); }, true));
+      }
+      return;
+    }
+    editor.append(element('h4','Rechnungsdaten'), this.makeEditor(draft.invoice, headerFields, 'invoice', draft.issues, draft.evidence, disabled));
+    editor.append(element('h4','Positionen'));
+    draft.lines.forEach((row, index) => {
+      const fieldset = element('fieldset', undefined, styles.position);
+      fieldset.append(element('legend', 'Position ' + (index + 1)),
+        this.makeEditor(row, positionFields, 'lines.' + index, draft.issues, draft.evidence, disabled));
+      if (!disabled) fieldset.append(button('Position entfernen', () => {
+        draft.lines.splice(index, 1);
+        if (this.view) this.view.changed = true;
+        this.draw();
+      }));
+      editor.append(fieldset);
+    });
+    if (!disabled && draft.lines.length < 100) editor.append(button('Position hinzufügen', () => {
+      draft.lines.push({ number: String(draft.lines.length + 1), quantity: '1' });
+      if (this.view) this.view.changed = true;
+      this.draw();
+    }));
+    const messages = draft.issues.filter(entry => !entry.field || entry.field === 'invoice' || entry.field === 'lines' ||
+      confirmCodes.has(entry.code));
+    if (messages.length) {
+      const list = element('ul', undefined, styles.messages);
+      messages.forEach(entry => {
+        const row = element('li', entry.message);
+        if (confirmCodes.has(entry.code) && !disabled) {
+          const label = element('label', undefined, styles.confirm);
+          const confirmed = element('input');
+          confirmed.type = 'checkbox';
+          confirmed.checked = this.view?.acknowledged.has(entry.code) || false;
+          confirmed.addEventListener('change', () => {
+            if (confirmed.checked) this.view?.acknowledged.add(entry.code);
+            else this.view?.acknowledged.delete(entry.code);
+            if (this.view) this.view.changed = true;
+            this.updateApproveLabel();
+          });
+          label.append(confirmed, document.createTextNode('Am Original geprüft'));
+          row.append(label);
+        }
+        list.append(row);
+      });
+      editor.append(list);
+    }
+    if (disabled) return;
+    if (state === 'Technischer Fehler' || state === 'Übernahmefehler') {
+      editor.append(button('Erneut versuchen', () => { this.watchTask(this.submit('retry')); }, true));
+      return;
+    }
+    const reason = element('label', undefined, styles.field);
+    const note = element('textarea');
+    note.maxLength = 500;
+    note.value = this.view.note;
+    note.addEventListener('input', () => {
+      if (this.view) {
+        this.view.note = note.value;
+        this.view.changed = true;
+      }
+      this.updateApproveLabel();
+    });
+    reason.append(element('span', 'Prüfhinweis bei Abweichung oder Ablehnung'), note);
+    editor.append(reason);
+    const actions = element('div', undefined, styles.actions);
+    const approve = button(this.view.changed ? 'Speichern und freigeben' : 'Freigeben', () => {
+      if (editor.reportValidity()) this.watchTask(this.submit('approve'));
+    }, true);
+    approve.dataset.approve = 'true';
+    actions.append(approve, button('Entwurf speichern', () => { this.watchTask(this.submit('save')); }),
+      button('Ablehnen', () => { this.watchTask(this.submit('reject')); }));
+    editor.prepend(actions);
+  }
+
+  private async submit(action: Decision): Promise<void> {
+    const view = this.view;
+    const draft = view?.draft;
+    if (!view || !this.client || this.busy || !this.canDecide) return;
+    const version = draft?.version || view.item.ActiveRequest || view.item.ProposalVersion;
+    if (!version || (!draft && action !== 'retry')) return;
+    if (action === 'reject' && !view.note.trim()) {
+      this.status('Bitte eine kurze Begründung zur Ablehnung eingeben.');
+      return;
+    }
+    this.busy = true;
+    const changes = action === 'retry' ? {} : {
+      ...(action === 'reject' || !view.changed ? {} : { invoice: draft?.invoice, lines: draft?.lines }),
+      ...(view.note ? { reason: view.note } : {}),
+      ...(view.acknowledged.size ? { addressed: Array.from(view.acknowledged) } : {})
+    };
+    this.draw();
+    try {
+      const receipt = await this.client.submit(view.item.Id, version, action, changes);
+      view.changed = false;
+      this.waitingFor = view.item.Id;
+      this.status('Entscheidung gespeichert. Die Verarbeitung läuft.');
+      this.watchTask(this.pollDecision(view.item.Id, receipt.Id));
+    } catch (error) {
+      this.status(error);
+    } finally {
+      this.busy = false;
+      this.draw();
+    }
+  }
+
+  private async pollDecision(caseId: number, expected: number, attempt = 0): Promise<void> {
+    if (!this.client || this.waitingFor !== caseId) return;
+    try {
+      const [receipt] = await this.client.decisionsFor(caseId);
+      if (this.waitingFor !== caseId) return;
+      if (receipt?.Id === expected && receipt.ResultState && receipt.ResultState !== 'Neu') {
+        this.waitingFor = undefined;
+        await this.refresh(true);
+        this.status(receipt.ResultMessage || receipt.ResultState);
+        return;
+      }
+      if (attempt < 22) {
+        this.watch = setTimeout(() => { this.watchTask(this.pollDecision(caseId, expected, attempt + 1)); }, 4000);
+      } else {
+        this.status('Die Entscheidung ist gespeichert. Mit „Status aktualisieren“ kannst du den späteren Stand abrufen.');
+      }
+    } catch (error) {
+      if (this.waitingFor === caseId) this.status(error);
+    }
+  }
+
+  private stopPolling(): void {
+    if (this.watch !== undefined) clearTimeout(this.watch);
+    this.watch = undefined;
+  }
+
+  protected onDispose(): void {
+    this.stopPolling();
+    this.waitingFor = undefined;
+    this.revision++;
+  }
+
+  protected getPropertyPaneConfiguration(): IPropertyPaneConfiguration {
+    return { pages: [{ groups: [{ groupName: 'Rechnungsprüfung', groupFields: [
+      PropertyPaneTextField('reviewListId', { label: 'ID der SharePoint-Prüfliste' }),
+      PropertyPaneTextField('decisionListId', { label: 'ID der geschützten Entscheidungsliste' })
+    ] }] }] };
+  }
+}
