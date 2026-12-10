@@ -1,6 +1,6 @@
 import { BaseClientSideWebPart } from '@microsoft/sp-webpart-base';
 import { IPropertyPaneConfiguration, PropertyPaneTextField } from '@microsoft/sp-property-pane';
-import { asDraft, Decision, Draft, Editable, Issue, parseMoney, portalUrl, ReviewItem } from './model';
+import { asDraft, Decision, Draft, Editable, Issue, parseMoney, portalUrl, retryVersion, ReviewItem } from './model';
 import { ReviewClient } from './reviewClient';
 import choices from './costChoices.json';
 import styles from './InvoiceReviewWebPart.module.scss';
@@ -20,7 +20,17 @@ const positionFields: Field[] = [
   ['category','Kostenkategorie','select',choices.categories], ['component','Kostenbaustein','select',choices.components],
   ['recurrence','Wiederholung','select',choices.recurrences]
 ];
-const confirmCodes = new Set(['PERIOD_CONFLICT','POSSIBLE_OVERLAP','DOCUMENT_TYPE','LOW_CONFIDENCE','SOURCE_CONFLICT']);
+const confirmCodes = new Set(['PERIOD_CONFLICT','POSSIBLE_OVERLAP','DOCUMENT_TYPE','LOW_CONFIDENCE','SOURCE_CONFLICT','INVENTORY']);
+const fieldHelp: Record<string, string> = {
+  buyer: 'Rechnungsempfänger wie auf dem Beleg angegeben.',
+  due: 'Leer lassen, wenn kein Fälligkeitsdatum angegeben ist.',
+  label: 'Bezeichnung der berechneten Leistung oder Artikelgruppe.',
+  quantity: 'Bei einer zusammengefassten Position die Menge 1 verwenden.',
+  start: 'Erster Tag der berechneten Leistung. Der Zeitraum bestimmt die Monatsauswertung.',
+  end: 'Letzter Tag der berechneten Leistung. Bei einem einzelnen Leistungstag dasselbe Datum wählen.',
+  component: 'Bei Bedarf einem bestehenden Vertrag oder Kostenbaustein zuordnen.',
+  recurrence: 'Bei einer einmaligen Anschaffung Einmalig auswählen. Für laufende Kosten den Abrechnungsrhythmus angeben.'
+};
 
 function element<K extends keyof HTMLElementTagNameMap>(tag: K, text?: string, className?: string): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag);
@@ -146,6 +156,7 @@ export default class InvoiceReviewWebPart extends BaseClientSideWebPart<Properti
       } else {
         label.append(control);
         if (evidence[fieldPath]) label.append(element('small', 'Erkannt aus ' + evidence[fieldPath]));
+        if (fieldHelp[key]) label.append(element('small', fieldHelp[key]));
       }
       control.addEventListener('input', () => {
         target[key] = type === 'money' ? parseMoney(control.value) : control.value;
@@ -203,8 +214,10 @@ export default class InvoiceReviewWebPart extends BaseClientSideWebPart<Properti
     if (!draft || !item.InvoiceDraft) {
       editor.append(element('p', state === 'Technischer Fehler' ? 'Der Beleg konnte noch nicht gelesen werden.' :
         'Der bestehende Beleg kann für diese Prüfansicht aufbereitet werden.'));
-      if (!disabled && (item.ActiveRequest || item.ProposalVersion)) {
+      if (!disabled && retryVersion(item, draft) && (documentHref || item.ProposalData || item.ActiveRequest)) {
         editor.append(button('Vorschlag aufbereiten', () => { this.watchTask(this.submit('retry')); }, true));
+      } else if (!documentHref) {
+        editor.append(element('p', 'Für diesen Fall muss der Originalbeleg in Invoices verknüpft sein.'));
       }
       return;
     }
@@ -282,7 +295,7 @@ export default class InvoiceReviewWebPart extends BaseClientSideWebPart<Properti
     const view = this.view;
     const draft = view?.draft;
     if (!view || !this.client || this.busy || !this.canDecide) return;
-    const version = draft?.version || view.item.ActiveRequest || view.item.ProposalVersion;
+    const version = action === 'retry' ? retryVersion(view.item, draft) : draft?.version;
     if (!version || (!draft && action !== 'retry')) return;
     if (action === 'reject' && !view.note.trim()) {
       this.status('Bitte eine kurze Begründung zur Ablehnung eingeben.');

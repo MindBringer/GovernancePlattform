@@ -11,6 +11,7 @@ export interface Draft {
 export interface ReviewItem {
   Id: number;
   Title: string;
+  __metadata?: { etag?: string };
   InvoiceDraft?: string;
   ProposalData?: string;
   ProposalVersion?: string;
@@ -101,9 +102,18 @@ export function parseMoney(value: string): number | undefined {
   return (negative ? -1 : 1) * (Number(whole) * 100 + Number((fraction + '00').slice(0, 2)));
 }
 
+const reviewVersion = /^[0-9a-f]{64}$/;
+const listVersion = /^(?:W\/)?"[A-Za-z0-9{},-]{1,80}"$/;
+
+export function retryVersion(row: ReviewItem, draft?: Draft): string | undefined {
+  if (row.InvoiceDraft) return draft?.version;
+  const tag = row.__metadata?.etag;
+  return tag && listVersion.test(tag) ? tag : undefined;
+}
+
 export async function makeDecision(caseId: number, version: string, action: Decision, changes: Changes):
 Promise<{ Title: string; ReviewCaseId: number; ExpectedVersion: string; Decision: Decision; Changes: string; RequestKey: string }> {
-  if (!Number.isSafeInteger(caseId) || caseId < 1 || !(action === 'retry' ? /^(?:[0-9a-f]{64}|invoice-[1-9]\d*-\d+\.\d+)$/.test(version) : /^[0-9a-f]{64}$/.test(version))) {
+  if (!Number.isSafeInteger(caseId) || caseId < 1 || !(reviewVersion.test(version) || (action === 'retry' && listVersion.test(version)))) {
     throw new Error('Der Vorschlag ist nicht aktuell. Bitte den Prüffall neu laden.');
   }
   const serialized = JSON.stringify(changes);

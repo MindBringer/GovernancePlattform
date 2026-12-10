@@ -5,6 +5,8 @@ from hashlib import sha256
 from io import BytesIO
 import json
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 import re
 import tempfile
 import unittest
@@ -13,9 +15,10 @@ from zipfile import ZipFile
 from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
-from build_portal_flows import Bindings, build_portal_flows
+from build_portal_flows import Bindings, build_portal_flows, connector
 from package_portal_service import package
 from portal_extract import read_original
+from portal_function import recover_intake
 from portal_review import Inventory, InvalidDecision, apply_decision, assess, bind, publication_packet
 
 SITE = "https://example.sharepoint.com/sites/Acceptance"
@@ -82,6 +85,35 @@ class PortalReviewTest(unittest.TestCase):
         self.assertEqual(proposal["lines"][0]["months"],{"2026-11":10000})
         self.assertEqual(proposal["lines"][0]["component"],"WendMAX")
         self.assertEqual(publication_packet(draft,proposal)["proposal"]["gross_cents"],11900)
+
+    def test_linked_old_case_is_loaded_as_a_draft_from_the_protected_original(self):
+        registered = source(CII, "bill.xml")
+        draft, _, _ = approved_example()
+        with patch("portal_function.collect",return_value=SimpleNamespace(
+            source=registered,draft=draft,match=lambda _:Inventory(True))) as collect_call:
+            graph = SimpleNamespace(library_id=lambda *_:"drive", drive_files=lambda _:({
+                "file":{"file":{},"webUrl":registered["url"],"sharepointIds":{"listItemId":"17"}},
+            },"cursor"))
+            scope = SimpleNamespace(site_url=SITE,site_id="site",invoices_id="invoices",buyers=BUYERS)
+            result = recover_intake({"sourceUrl":registered["url"] + "?web=1"},graph,scope)
+            self.assertTrue(result["draft"]["manual"])
+            self.assertIsNone(result["packet"])
+            collect_call.assert_called_once_with(graph,scope,17)
+            with self.assertRaises(InvalidDecision):
+                recover_intake({"sourceUrl":"https://other.invalid/bill.xml"},graph,scope)
+
+    def test_partial_archive_goes_to_it_and_exact_duplicate_is_still_classified(self):
+        draft, _, _ = approved_example()
+        state, issues, automatic = assess(draft,Inventory(False),BUYERS)
+        self.assertEqual(state,"In Prüfung")
+        self.assertIsNone(automatic)
+        self.assertEqual([row["code"] for row in issues],["INVENTORY"])
+        self.assertEqual(assess(draft,Inventory(False,exact_original=True),BUYERS)[0],"Dublette")
+        result = apply_decision(draft,{"action":"approve","expectedVersion":draft["version"],
+                                      "changes":{"addressed":["INVENTORY"],"reason":"Belegnummer im Bestand abgeglichen."}},
+                                actor_is_member=True,inventory=Inventory(False),observed_source=draft["source"],
+                                allowed_buyers=BUYERS)
+        self.assertEqual(result[0],"approved")
 
     def test_source_disagreement_prefills_and_requires_explained_it_decision(self):
         payload = pdf_with_text("Rechnung\nAbrechnungszeitraum 01.08.2026 bis 31.08.2026",(("invoice.xml",CII),))
@@ -156,7 +188,7 @@ def config():
         "entities":{x:"SP.Data.Sample"+x.title()+"ListItem" for x in keys},
         "connections":{k:{"api":{"name":v},"connection":{"connectionReferenceLogicalName":f"test_{k}"},"connectionName":f"test_{k}"}
                        for k,v in (("sharepoint","shared_sharepointonline"),("excel","shared_excelonlinebusiness"),
-                                   ("directory_users","shared_office365users"))},
+                                   ("directory_users","shared_office365users"),("invoice_service","shared_invoicefixture"))},
         "pointer_id":1,"draft_folder":"/abnahme/working","release_folder":"/abnahme/results",
         "workbook":{"source":"sample","drive":"sample","scriptSource":"sample","scriptDrive":"sample","scriptId":"sample"},
     }
@@ -198,7 +230,12 @@ class NativeWorkflowContractTest(unittest.TestCase):
         self.assertIn("IF-MATCH",nodes["Switch_Active_Pointer"]["inputs"]["parameters"]["parameters/headers"])
         self.assertEqual(nodes["Build_Release_Manifest"]["runAfter"],{"Verify_Review_Before_Commit":["Succeeded"]})
         self.assertIn("Read_Enqueued_Job",dict(all_actions(self.flows["invoice-intake"]["definition"]["actions"])))
-        self.assertIn("Inspect_Publication_Failure",review["actions"])
+        repair = review["actions"]["Inspect_Publication_Failure"]["actions"]["Pointer_Was_Already_Committed"]["else"]["actions"]
+        self.assertIn("GP-COST-SYNC:",repair["Clear_Our_Failed_Reservation"]["expression"])
+        self.assertEqual(repair["Failed_Release_Job"]["runAfter"],
+                         {"Clear_Our_Failed_Reservation":["Succeeded","Failed","TimedOut"]})
+        self.assertTrue(nodes["Read_Active_Pointer"]["inputs"]["parameters"]["parameters/uri"].endswith(
+            "/items(1)?$select=Id,Title,ReleaseId,WorkbookPath,Manifest,Excel_x002d__x00dc_bersicht"))
 
     def test_human_requests_cannot_set_their_actor_and_recovery_is_a_separate_event(self):
         decision = json.dumps(self.flows["invoice-decision"]["definition"],ensure_ascii=False)
@@ -209,6 +246,24 @@ class NativeWorkflowContractTest(unittest.TestCase):
         self.assertIn("GetOnUpdatedItems",json.dumps(self.flows["invoice-publication"]))
         self.assertIn("Restore_Release_Queue",json.dumps(self.flows["invoice-recovery"]))
         self.assertIn("Verify_Recovery_Job",json.dumps(self.flows["invoice-recovery"]))
+
+    def test_authenticated_invoice_connector_has_no_secret_in_the_flows(self):
+        declared = connector(Bindings.load(config()))
+        self.assertEqual(declared["securityDefinitions"]["invoice_key"],
+                         {"type":"apiKey","in":"header","name":"x-functions-key"})
+        operation = declared["paths"]["/{operation}"]["post"]
+        for flow in self.flows.values():
+            self.assertIn("invoice_service",flow["connections"])
+            self.assertNotIn("PortalKey",json.dumps(flow))
+            for _, node in all_actions(flow["definition"]["actions"]):
+                payload = node.get("inputs")
+                if node["type"] == "Terminate" and "runError" in payload:
+                    self.assertEqual(payload["runStatus"],"Failed")
+                if isinstance(payload,dict) and payload.get("host",{}).get("connectionName") == "invoice_service":
+                    self.assertEqual(payload["host"]["operationId"],operation["operationId"])
+                    args = payload["parameters"]
+                    self.assertIn(args["operation"],operation["parameters"][0]["enum"])
+                    self.assertLessEqual(args["body"].keys(),operation["parameters"][1]["schema"]["properties"].keys())
 
     def test_binding_targets_must_be_distinct(self):
         invalid = deepcopy(config())

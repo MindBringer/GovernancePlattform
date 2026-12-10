@@ -1,4 +1,4 @@
-"""Render three solution-aware invoice flows against prechecked environment bindings."""
+"""Render the invoice connector and four solution-aware flows for prechecked environment bindings."""
 
 from copy import deepcopy
 from dataclasses import dataclass
@@ -9,7 +9,7 @@ import re
 from urllib.parse import quote, urlsplit
 from uuid import UUID
 
-from business_sync_flow import SharePointTargets, as_json, entity, extend, property_expression
+from business_sync_flow import SharePointTargets, as_json, cancel as terminal, entity, extend, property_expression
 from manual_release_flow import action, all_of, condition, item_path, list_path, literal
 from portal_review import CATEGORIES, COMPONENTS, RECURRENCES
 
@@ -17,6 +17,9 @@ SCHEMA = "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/
 SP = "/providers/Microsoft.PowerApps/apis/shared_sharepointonline"
 EXCEL = "/providers/Microsoft.PowerApps/apis/shared_excelonlinebusiness"
 USERS = "/providers/Microsoft.PowerApps/apis/shared_office365users"
+API_PREFIX = "/providers/Microsoft.PowerApps/apis/"
+SERVICE_CONNECTION = "invoice_service"
+SERVICE_OPERATIONS = ("intake", "decision", "publication", "membership", "recovery")
 READ = {"Accept":"application/json;odata=verbose", "Content-Type":"application/json;odata=verbose"}
 EXPLICIT_RESULTS = ["Succeeded", "Failed", "TimedOut"]
 END = ("Succeeded", "Failed", "Skipped", "TimedOut")
@@ -79,8 +82,13 @@ class Bindings:
         ):
             raise ValueError("Configure the verified Excel drive and Office Script")
         expected = {"sharepoint": SP, "excel": EXCEL, "directory_users": USERS}
-        if set(result.connections) != set(expected):
-            raise ValueError("Configure native, embedded SharePoint, Excel and directory connections")
+        if set(result.connections) != {*expected, SERVICE_CONNECTION}:
+            raise ValueError("Configure SharePoint, Excel, directory and invoice service connections")
+        service_binding = result.connections[SERVICE_CONNECTION]["api"]
+        service_id = service_binding.get("id") or API_PREFIX + service_binding.get("name", "")
+        if service_id in expected.values() or not re.fullmatch(API_PREFIX + r"shared_[a-z0-9_-]+", service_id):
+            raise ValueError("Bind the environment's authenticated invoice custom connector")
+        expected[SERVICE_CONNECTION] = service_id
         for name, binding in result.connections.items():
             if (binding.get("api", {}).get("id") != expected[name]
                     and binding.get("api", {}).get("name") != expected[name].rsplit("/", 1)[-1]):
@@ -110,8 +118,12 @@ def genuine_tag(value):
     return all_of(f"not(empty({value}))", f"not(equals({value},'*'))")
 
 
-def op(name, identifier, parameters, previous=None, *, connection="sharepoint", write=False):
-    api = {"sharepoint": SP, "excel": EXCEL, "directory_users": USERS}[connection]
+def op(settings, name, identifier, parameters, previous=None, *, connection="sharepoint", write=False):
+    if connection == SERVICE_CONNECTION:
+        resource = settings.connections[connection]["api"]
+        api = resource.get("id") or API_PREFIX + resource["name"]
+    else:
+        api = {"sharepoint": SP, "excel": EXCEL, "directory_users": USERS}[connection]
     spec = {"host": {"apiId": api, "connectionName": connection, "operationId": identifier},
             "authentication":"@parameters('$authentication')", "parameters": parameters}
     if write:
@@ -130,16 +142,42 @@ def http_sharepoint(settings, name, uri, previous=None, *, body=None, match=None
               "parameters/headers":"@" + encoded}
     if body:
         params["parameters/body"] = body
-    return op(name,"HttpRequest",params,previous,write=bool(body))
+    return op(settings, name,"HttpRequest",params,previous,write=bool(body))
 
 
 def service(settings, name, operation, body, previous=None):
-    # The key is supplied as a secure runtime parameter, never included in a definition export.
-    return action(name,"Http",previous,inputs={
-        "uri":settings.api + "/" + operation, "method":"POST", "body":body,
-        "headers":{"Content-Type":"application/json","x-functions-key":"@parameters('PortalKey')"},
-        "retryPolicy":{"type":"exponential","count":3,"interval":"PT30S"},
-    }, runtimeConfiguration={"secureData":{"properties":["inputs","outputs"]}})
+    node = op(settings, name, "ProcessInvoice", {"operation": operation, "body": body}, previous, connection=SERVICE_CONNECTION)
+    node["inputs"]["retryPolicy"] = {"type":"exponential","count":3,"interval":"PT30S"}
+    return node
+
+
+def connector(settings):
+    text = {"type":"string"}
+    obj = {"type":"object", "additionalProperties":True}
+    flag = {"type":"boolean"}
+    request = {
+        "item":{"type":"integer","format":"int32"}, "draft":obj, "packet":obj, "legacy":obj, "existing":obj,
+        "actor":text, "decision":obj, "authority":text, "beforeWorkbook":flag, "resume":flag, "sourceUrl":text,
+    }
+    result = {"status":text, "reason":text, "draft":obj, "packet":obj, "name":text, "version":text, "key":text}
+    api = urlsplit(settings.api)
+    return {
+        "swagger":"2.0", "info":{"title":"Governance Portal Rechnungslesedienst","version":"1.0",
+                                "description":"Analysiert genau einen SharePoint-Beleg und validiert Vorschläge."},
+        "host":api.netloc, "basePath":api.path, "schemes":["https"],
+        "consumes":["application/json"], "produces":["application/json"],
+        "securityDefinitions":{"invoice_key":{"type":"apiKey","in":"header","name":"x-functions-key"}},
+        "security":[{"invoice_key":[]}],
+        "paths":{"/{operation}":{"post":{
+            "operationId":"ProcessInvoice", "summary":"Rechnungsbeleg prüfen",
+            "parameters":[
+                {"in":"path","name":"operation","required":True,"type":"string","enum":list(SERVICE_OPERATIONS)},
+                {"in":"body","name":"body","required":True,"schema":{"type":"object","properties":request}},
+            ],
+            "responses":{"200":{"description":"Prüfstatus","schema":{"type":"object","properties":result}},
+                         "default":{"description":"Dienst vorübergehend nicht verfügbar"}},
+        }}},
+    }
 
 
 def item(settings, kind, key, fields=""):
@@ -151,7 +189,7 @@ def endpoint(settings, kind, fields=""):
 
 
 def trigger(settings, kind, operation, *, expression=None):
-    result = op("Invoice_Event",operation,{"dataset":settings.site,"table":settings.lists[kind]})
+    result = op(settings, "Invoice_Event",operation,{"dataset":settings.site,"table":settings.lists[kind]})
     result.pop("runAfter")
     result.update(recurrence={"frequency":"Minute","interval":1},
                   splitOn="@triggerBody()?['value']", runtimeConfiguration={"concurrency":{"runs":1}})
@@ -163,13 +201,8 @@ def trigger(settings, kind, operation, *, expression=None):
 def definition(settings, name, event, actions, connections):
     return {"displayName":name, "connections":{key:settings.connections[key] for key in connections},
             "definition":{"$schema":SCHEMA, "contentVersion":"1.0.0.0",
-                          "parameters":{"$authentication":{"type":"SecureObject"},
-                                        "$connections":{"type":"Object"}, "PortalKey":{"type":"SecureString"}},
+                          "parameters":{"$authentication":{"type":"SecureObject"},"$connections":{"type":"Object"}},
                           "triggers":{"Invoice_Event":event}, "actions":actions, "outputs":{}}}
-
-
-def terminal(name, text):
-    return action(name, "Terminate", inputs={"runStatus":"Cancelled", "runError":{"message":text}})
 
 
 def patch_case(settings, name, _after_read, current, version, values, previous=None):
@@ -210,7 +243,8 @@ def keep_result(settings, name, case, case_etag, body, previous=None, source=Fal
         "ActiveRequest":"''",
     }
     if source:
-        values.update(SourceInvoice=f"setProperty({as_json({'__metadata':{'type':'SP.FieldUrlValue'},'Description':'Originalrechnung öffnen'})},'Url',{draft}?['source']?['url'])")
+        values.update(SourceItemId=f"int({draft}?['source']?['item'])",
+                      SourceInvoice=f"setProperty({as_json({'__metadata':{'type':'SP.FieldUrlValue'},'Description':'Originalrechnung öffnen'})},'Url',{draft}?['source']?['url'])")
     return patch_case(settings,name,None,case,case_etag,values,previous)
 
 
@@ -255,8 +289,7 @@ def intake_flow(settings):
     current_etag = current + "?['__metadata']?['etag']"
     initial = {
         "Read_Invoice_Metadata":http_sharepoint(settings,"Read_Invoice_Metadata",
-            item(settings,"invoices",ID,"Id,FileLeafRef,OData__UIVersionString,File/UniqueId,File/ServerRelativeUrl").replace(
-                "File/ServerRelativeUrl')", "File/ServerRelativeUrl&$expand=File')")),
+            item(settings,"invoices",ID,"Id,FileLeafRef,OData__UIVersionString,File/UniqueId&$expand=File")),
         "Import_Key":action("Import_Key","Compose","Read_Invoice_Metadata",inputs="@" + case_key),
         "Find_Intake_Case":http_sharepoint(settings,"Find_Intake_Case",lookup,"Import_Key"),
     }
@@ -296,7 +329,8 @@ def intake_flow(settings):
     nested["Invoice_Analysis_Complete"] = okay
     guard["actions"] = nested
     initial["Handle_Intake_Case"] = guard
-    return definition(settings,"IT-Kosten – Rechnungseingang",trigger(settings,"invoices","GetOnNewFileItems",expression=new_pdf),initial,("sharepoint",))
+    return definition(settings,"IT-Kosten – Rechnungseingang",trigger(settings,"invoices","GetOnNewFileItems",expression=new_pdf),
+                      initial,("sharepoint",SERVICE_CONNECTION))
 
 
 def request_result(settings, name, state, message, previous=None):
@@ -315,7 +349,7 @@ def decision_flow(settings):
         f"not(empty({REQUEST}?['Author']?['EMail']))", genuine_tag(etag("Read_Request"))),{})
     immutable["else"]["actions"]["Reject_Changed_Request"] = terminal("Reject_Changed_Request","Entscheidungseintrag wurde geändert.")
     inner = immutable["actions"]
-    inner["Resolve_Author"] = op("Resolve_Author","UserProfile_V2",
+    inner["Resolve_Author"] = op(settings, "Resolve_Author","UserProfile_V2",
                                  {"id":f"@{REQUEST}?['Author']?['EMail']","$select":"id,userPrincipalName,mail"},
                                  connection="directory_users")
     inner["Read_Case"] = http_sharepoint(settings,"Read_Case",item(settings,"review",case_id,CASE_FIELDS),"Resolve_Author")
@@ -356,7 +390,7 @@ def decision_flow(settings):
     inner["Verify_Ready_For_Decision"] = accepted
     actions["Verify_Request"] = immutable
     return definition(settings,"IT-Kosten – Prüflisten-Entscheidung",trigger(settings,"decisions","GetOnNewItems",expression="not(equals(triggerBody()?['Decision'],'retry'))"),actions,
-                      ("sharepoint","directory_users"))
+                      ("sharepoint","directory_users",SERVICE_CONNECTION))
 
 
 def recovery_flow(settings):
@@ -370,7 +404,8 @@ def recovery_flow(settings):
         "Read_Request":http_sharepoint(settings,"Read_Request",item(settings,"decisions",ID,REQUEST_FIELDS + "&$expand=Author")),
         "Read_Case":http_sharepoint(settings,"Read_Case",item(settings,"review",case_id,CASE_FIELDS),"Read_Request"),
     }
-    version = f"coalesce(json(if(empty({CASE}?['InvoiceDraft']),'{{}}',{CASE}?['InvoiceDraft']))?['version'],{CASE}?['ProposalVersion'],{CASE}?['ActiveRequest'])"
+    version = (f"if(empty({CASE}?['InvoiceDraft']),{etag('Read_Case')},"
+               f"json(if(empty({CASE}?['InvoiceDraft']),'{{}}',{CASE}?['InvoiceDraft']))?['version'])")
     request_is_current = condition("Check_Recovery_Request","Read_Case",all_of(
         f"equals({REQUEST}?['Decision'],'retry')", f"equals({REQUEST}?['AuthorId'],{REQUEST}?['EditorId'])",
         f"equals({REQUEST}?['Created'],{REQUEST}?['Modified'])",f"equals({REQUEST}?['ExpectedVersion'],{version})",
@@ -380,7 +415,7 @@ def recovery_flow(settings):
     request_is_current["else"]["actions"]["Show_Recovery_Conflict"] = request_result(settings,"Show_Recovery_Conflict",
         "Korrektur nötig","'Der Fall kann mit diesem Versionsstand nicht erneut gestartet werden.'")
     inner = request_is_current["actions"]
-    inner["Resolve_Recovery_Author"] = op("Resolve_Recovery_Author","UserProfile_V2",
+    inner["Resolve_Recovery_Author"] = op(settings, "Resolve_Recovery_Author","UserProfile_V2",
         {"id":f"@{REQUEST}?['Author']?['EMail']","$select":"id,userPrincipalName,mail"},connection="directory_users")
     inner["Authorize_Recovery"] = service(settings,"Authorize_Recovery","membership",{"actor":"@body('Resolve_Recovery_Author')?['id']"},
                                            "Resolve_Recovery_Author")
@@ -425,18 +460,20 @@ def recovery_flow(settings):
     readable["else"]["actions"]["Report_Intake_Recovery_Failure"] = request_result(settings,"Report_Intake_Recovery_Failure","Korrektur nötig",
         f"coalesce({recovered}?['reason'],'Original oder Bestand kann derzeit nicht gelesen werden.')")
     is_publication["else"]["actions"] = {"Read_Recovery_Draft":service(settings,"Read_Recovery_Draft","recovery",{
-        "item":f"@coalesce({CASE}?['SourceItemId'],0)",
+        "item":f"@int(coalesce({CASE}?['SourceItemId'],0))",
+        "sourceUrl":f"@coalesce({CASE}?['SourceInvoice']?['Url'],'')",
         "legacy":f"@json(if(empty({CASE}?['ProposalData']),'{{}}',{CASE}?['ProposalData']))",
         "existing":f"@json(if(empty({CASE}?['InvoiceDraft']),'{{}}',{CASE}?['InvoiceDraft']))",
     }),"Recovery_Has_Draft":readable}
     allow["actions"]["Restart_Publication_Or_Intake"] = is_publication
     inner["Check_Recovery_Authority"] = allow
     steps["Check_Recovery_Request"] = request_is_current
-    return definition(settings,"IT-Kosten – Geschützter Wiederanlauf",request_trigger,steps,("sharepoint","directory_users"))
+    return definition(settings,"IT-Kosten – Geschützter Wiederanlauf",request_trigger,steps,
+                      ("sharepoint","directory_users",SERVICE_CONNECTION))
 
 
 def file_op(settings, name, operation, field_values, previous=None, write=False):
-    return op(name,operation,{"dataset":settings.site,**field_values},previous,write=write)
+    return op(settings, name,operation,{"dataset":settings.site,**field_values},previous,write=write)
 
 
 def publication_flow(settings):
@@ -480,7 +517,7 @@ def publication_flow(settings):
     human["actions"] = {
         "Read_Decision_Author":http_sharepoint(settings,"Read_Decision_Author",
             item(settings,"decisions",f"int({job}?['DecisionRequestId'])",REQUEST_FIELDS + "&$expand=Author")),
-        "Read_Approver_Profile":op("Read_Approver_Profile","UserProfile_V2",
+        "Read_Approver_Profile":op(settings, "Read_Approver_Profile","UserProfile_V2",
             {"id":"@body('Read_Decision_Author')?['d']?['Author']?['EMail']","$select":"id,userPrincipalName,mail"},
             "Read_Decision_Author",connection="directory_users"),
         "Confirm_Approval_Record":condition("Confirm_Approval_Record","Read_Approver_Profile",all_of(
@@ -512,7 +549,7 @@ def publication_flow(settings):
         "Create_Protected_Workbook":file_op(settings,"Create_Protected_Workbook","CreateFile",
             {"folderPath":settings.draft_folder,"name":"@" + name,"body":"@body('Read_Current_Workbook')"},"Read_Current_Workbook",True),
         "Read_Workbook_Identifier":file_op(settings,"Read_Workbook_Identifier","GetFileMetadataByPath",{"path":draft_path},"Create_Protected_Workbook"),
-        "Update_Protected_Workbook":op("Update_Protected_Workbook","RunScriptProdV2",{
+        "Update_Protected_Workbook":op(settings, "Update_Protected_Workbook","RunScriptProdV2",{
             **settings.workbook, "file":"@body('Read_Workbook_Identifier')?['Id']",
             "ScriptParameters/approvedCase":f"@string(setProperty(setProperty({PACKET},'filename',body('Verify_Current_Original')?['name']),'asOfDate',formatDateTime(utcNow(),'yyyy-MM-dd')))"
         },"Read_Workbook_Identifier",connection="excel",write=True),
@@ -566,7 +603,7 @@ def publication_flow(settings):
     stages["Confirm_Active_Pointer"]["runAfter"] = {"Switch_Active_Pointer":EXPLICIT_RESULTS}
     raw = definition(settings,"IT-Kosten – Gemeinsame Veröffentlichung",
         trigger(settings,"releases","GetOnUpdatedItems",expression="equals(triggerBody()?['State'],'Vorgemerkt')"),
-        stages,("sharepoint","excel","directory_users"))
+        stages,("sharepoint","excel","directory_users",SERVICE_CONNECTION))
     targets = SharePointTargets(settings.lists["invoices"],settings.entities["invoices"],
         settings.lists["positions"],settings.entities["positions"],tuple(sorted(COMPONENTS)),tuple(sorted(CATEGORIES)),
         tuple(sorted(RECURRENCES)),settings.entities["pointer"])
@@ -635,7 +672,20 @@ def wrap_release_errors(flow, settings, case_id):
         "Confirm_Case_After_Pointer":patch_case(settings,"Confirm_Case_After_Pointer",None,case_id,etag("Read_Review_Case"),
             {"ReleaseStatus":"'Veröffentlicht'","Resolution":"'Excel-Veröffentlichung wurde unabhängig zurückgelesen.'"}),
     }
-    active["else"]["actions"] = state_updates("Failed_Release",problem)
+    pointer_after_failure = record("Read_Pointer_After_Failure")
+    baseline = record("Read_Active_Pointer")
+    restore = condition("Clear_Our_Failed_Reservation",None,all_of(
+        f"equals({pointer_after_failure}?['Manifest'],concat('GP-COST-SYNC:',workflow()?['run']?['name']))",
+        f"equals({pointer_after_failure}?['ReleaseId'],{baseline}?['ReleaseId'])",
+        genuine_tag(etag("Read_Pointer_After_Failure"))),{})
+    restore["actions"]["Restore_Pointer_Manifest"] = http_sharepoint(settings,"Restore_Pointer_Manifest",
+        item(settings,"pointer",settings.pointer_id),
+        body=json_body(settings.entities["pointer"],{"Manifest":f"{baseline}?['Manifest']"}),
+        match=etag("Read_Pointer_After_Failure"))
+    failed = state_updates("Failed_Release",problem)
+    for node in failed.values():
+        node["runAfter"] = {"Clear_Our_Failed_Reservation":EXPLICIT_RESULTS}
+    active["else"]["actions"] = {"Clear_Our_Failed_Reservation":restore, **failed}
     failure["actions"]["Pointer_Was_Already_Committed"] = active
     main["Inspect_Publication_Failure"] = failure
     definition["actions"] = main
@@ -652,5 +702,8 @@ if __name__ == "__main__":
     command.add_argument("out",type=Path)
     args = command.parse_args()
     args.out.mkdir(parents=True,exist_ok=True)
-    for name, flow in build_portal_flows(Bindings.load(json.loads(args.bindings.read_text()))).items():
+    settings = Bindings.load(json.loads(args.bindings.read_text()))
+    (args.out / "invoice-connector.openapi.json").write_text(json.dumps(connector(settings),ensure_ascii=False,indent=2)+"\n",
+                                                              encoding="utf-8")
+    for name, flow in build_portal_flows(settings).items():
         (args.out / (name + ".json")).write_text(json.dumps(flow, ensure_ascii=False, indent=2)+"\n", encoding="utf-8")

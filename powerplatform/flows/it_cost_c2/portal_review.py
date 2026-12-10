@@ -24,7 +24,7 @@ COMPONENTS = frozenset(CONTRACT["components"])
 CATEGORIES = frozenset(C2["manualAssignment"]["categories"])
 RECURRENCES = frozenset((*C2["manualAssignment"]["repeat"], "Variabel", "Wiederkehrend"))
 RESOLVABLE = frozenset(("PERIOD_CONFLICT", "POSSIBLE_OVERLAP", "DOCUMENT_TYPE", "LOW_CONFIDENCE",
-                        "SOURCE_CONFLICT", "INVOICE_REVISION"))
+                        "SOURCE_CONFLICT", "INVOICE_REVISION", "INVENTORY"))
 HEX = re.compile(r"[0-9a-f]{64}")
 
 
@@ -201,8 +201,6 @@ def bind(draft):
 
 
 def assess(draft, inventory, allowed_buyers):
-    if not inventory.complete:
-        return "Technischer Fehler", [issue("", "INVENTORY", "Der Bestandsabgleich wird erneut versucht.")], None
     if draft.get("document") == "payment_request":
         return "Kein Rechnungsbeleg", [issue("", "PAYMENT_REQUEST", "Für die Kostenübersicht wird die Händlerrechnung benötigt.")], None
     if inventory.exact_original:
@@ -212,6 +210,8 @@ def assess(draft, inventory, allowed_buyers):
     issues, proposal = validate(invoice, draft["lines"])
     if draft.get("document") != "invoice":
         issues.append(issue("invoice", "DOCUMENT_TYPE", "Bitte Belegart am Original bestätigen."))
+    if not inventory.complete:
+        issues.append(issue("", "INVENTORY", "Mindestens ein älteres Original ließ sich nicht vollständig prüfen. Bitte im Bestand abgleichen."))
     if inventory.possible_existing:
         issues.append(issue("invoice.number", "INVOICE_REVISION", "Eine Rechnung mit dieser Nummer ist bereits erfasst."))
     if inventory.possible_overlap:
@@ -272,13 +272,13 @@ def apply_decision(saved, request, *, actor_is_member, inventory, observed_sourc
     issues, proposal = validate(edited["invoice"], lines)
     if inventory.possible_existing:
         issues.append(issue("invoice.number", "INVOICE_REVISION", "Rechnung ist vorhanden. Revision getrennt klären."))
-    if not inventory.complete:
-        issues.append(issue("", "INVENTORY", "Der aktuelle Bestand konnte nicht vollständig geprüft werden."))
     addressed = changes.get("addressed", [])
     if not isinstance(addressed, list) or not all(isinstance(value, str) for value in addressed):
         raise InvalidDecision("Die Bestätigungen sind ungültig.")
     acknowledged = set(addressed) if reason else set()
     original_issues = list(saved.get("sourceIssues", []))
+    if not inventory.complete:
+        original_issues.append(issue("", "INVENTORY", "Mindestens ein älteres Original ließ sich nicht vollständig prüfen. Bitte im Bestand abgleichen."))
     if inventory.possible_overlap:
         original_issues.append(issue("lines", "POSSIBLE_OVERLAP", "Überschneidung mit bereits erfasster Leistung prüfen."))
     if saved.get("document") != "invoice":

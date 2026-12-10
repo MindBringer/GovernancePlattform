@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { asDraft, makeDecision, parseMoney, portalUrl } from '../lib/webparts/invoiceReview/model.js';
+import { asDraft, makeDecision, parseMoney, portalUrl, retryVersion } from '../lib/webparts/invoiceReview/model.js';
 
 const site = 'https://example.sharepoint.com/sites/Acceptance';
 const version = 'a'.repeat(64);
@@ -14,6 +14,16 @@ test('one click builds a bound, replayable request without accepting an actor', 
   assert.equal(submitted.RequestKey, (await makeDecision(16, version, 'approve', {})).RequestKey);
   assert.notEqual(submitted.RequestKey, (await makeDecision(16, version, 'approve', { invoice: { net_cents: 500 } })).RequestKey);
   await assert.rejects(makeDecision(16, 'stale', 'approve', {}));
+});
+
+test('a legacy case can be recovered against its SharePoint version', async () => {
+  const etag = '"32"';
+  const binding = retryVersion({ Id: 2, Title: 'Invoice', __metadata: { etag } });
+  assert.equal(binding, etag);
+  const retry = await makeDecision(2, binding, 'retry', {});
+  assert.equal(retry.ExpectedVersion, etag);
+  await assert.rejects(makeDecision(2, binding, 'approve', {}));
+  assert.equal(retryVersion({ Id: 2, Title: 'Invoice', __metadata: { etag: '*' } }), undefined);
 });
 
 test('preview stays within the authenticated SharePoint site', () => {

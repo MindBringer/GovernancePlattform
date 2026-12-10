@@ -83,7 +83,24 @@ def recover_intake(payload, graph, scope):
     if not source.get("item") and "itemId" in legacy:
         source = {"item": legacy["itemId"], "sha256": legacy.get("sha256")}
     item = payload.get("item") or int(source.get("item") or 0)
+    original_link = payload.get("sourceUrl") or ""
+    if not item and original_link:
+        link = urlsplit(original_link)
+        if link.netloc != urlsplit(scope.site_url).netloc or link.scheme != "https":
+            raise InvalidDecision("Der frühere Prüffall verweist nicht auf eine Rechnung in Invoices.")
+        canonical_url = unquote(link._replace(query="", fragment="").geturl())
+        drive = graph.library_id(scope.site_id, scope.invoices_id)
+        files, _ = graph.drive_files(drive)
+        candidates = [get_item_id(entry) for entry in files.values()
+                      if isinstance(entry.get("file"),dict) and unquote(entry.get("webUrl") or "") == canonical_url]
+        if len(candidates) != 1:
+            raise InvalidDecision("Der verknüpfte Originalbeleg wurde in Invoices nicht eindeutig gefunden.")
+        item = candidates[0]
+    if not item:
+        raise InvalidDecision("Im früheren Prüffall fehlt der Link zum Originalbeleg in Invoices.")
     snapshot = collect(graph, scope, item)
+    if not source and original_link and unquote(original_link.split("?",1)[0].split("#",1)[0]) != unquote(snapshot.source["url"]):
+        raise InvalidDecision("Der frühere Prüffall verweist auf einen anderen Originalbeleg.")
     if source and (int(source.get("item") or 0) != item or source.get("sha256") != snapshot.source["sha256"]):
         raise InvalidDecision("Der frühere Vorschlag gehört nicht zur aktuellen Originaldatei.")
     older = legacy.get("proposal")
@@ -98,11 +115,15 @@ def recover_intake(payload, graph, scope):
         for key in INVOICE_FIELDS:
             if older.get(key) is not None:
                 draft["invoice"][key] = older[key]
-        draft["lines"] = [{key:value for key,value in row.items() if key in LINE_FIELDS}
-                          for row in older["lines"]]
+        if isinstance(older.get("lines"),list) and older["lines"]:
+            draft["lines"] = [{key:value for key,value in row.items() if key in LINE_FIELDS}
+                              for row in older["lines"] if isinstance(row,dict)]
         draft["manual"] = True
         draft["evidence"].update({f"invoice.{key}":"Vorhandener Prüfvorschlag" for key in INVOICE_FIELDS
                                   if older.get(key) is not None})
+    elif original_link:
+        # Legacy records linked to an original start as a draft for explicit IT review.
+        snapshot.draft["manual"] = True
     return intake_result(snapshot, scope.buyers)
 
 

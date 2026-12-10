@@ -33,8 +33,12 @@ def list_path(guid):
 
 
 def item_path(guid, identifier, fields=""):
-    suffix = ")?$select=" + fields if fields else ")"
-    return f"@concat({literal(list_path(guid) + '/items(')},string(int({identifier})),{literal(suffix)})"
+    path = list_path(guid) + "/items"
+    suffix = "?$select=" + fields if fields else ""
+    if str(identifier).isdecimal():
+        return f"{path}({int(identifier)}){suffix}"
+    return (f"@concat({literal(path)},decodeUriComponent('%28'),string(int({identifier})),"
+            f"decodeUriComponent('%29'),{literal(suffix)})")
 
 
 def action(name, kind, previous=None, **payload):

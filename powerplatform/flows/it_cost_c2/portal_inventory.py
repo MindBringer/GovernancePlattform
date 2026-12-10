@@ -7,6 +7,7 @@ import hashlib
 from io import BytesIO
 import re
 from urllib.parse import urlsplit
+from xml.etree.ElementTree import ParseError
 
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
@@ -61,16 +62,13 @@ def original_fingerprints(content, depth=0, keys=None):
         raise ValueError("Archive attachment limit exceeded")
     if not content.startswith(b"%PDF-"):
         if content.lstrip().startswith((b"<", b"\xef\xbb\xbf", b"\xff\xfe", b"\xfe\xff")):
-            try:
-                if structured(content):
-                    keys.add(h)
-            except (ValueError, KeyError, TypeError):
-                return keys
+            if structured(content):
+                keys.add(h)
         return keys
     keys.add(h)
     reader = PdfReader(BytesIO(content), strict=False)
     if reader.is_encrypted or len(reader.pages) > 100:
-        return keys
+        raise ValueError("Archive cannot be inspected completely")
     attachments = list(reader.root_object.get("/AF", []))
     for page in reader.pages:
         attachments.extend(page.get("/AF", []))
@@ -193,20 +191,18 @@ def collect(graph, scope, item_id):
     def ancestor(entry):
         digest, archive = graph.read_file(drive_id, entry, keep_bytes=True)
         try:
-            return {digest, *original_fingerprints(archive)}
-        except (PdfReadError, TypeError, KeyError, ValueError, UnicodeError, OSError):
-            # Its outer content is known; uninspectable attachments cannot prove complete deduplication.
-            return None
+            return {digest, *original_fingerprints(archive)}, True
+        except (PdfReadError, ParseError, TypeError, KeyError, ValueError, UnicodeError, OSError):
+            # Its outer content can still establish an exact duplicate.
+            return {digest}, False
 
     history = [older for older_id, older in files.items() if older_id < item_id
                and older.get("name", "").lower().endswith(INVOICE_SUFFIXES)]
     fingerprints, complete = set(), True
     with ThreadPoolExecutor(max_workers=4) as pool:
-        for ancestors in pool.map(ancestor, history):
-            if ancestors is None:
-                complete = False
-            else:
-                fingerprints.update(ancestors)
+        for ancestors, inspected in pool.map(ancestor, history):
+            complete = complete and inspected
+            fingerprints.update(ancestors)
     if graph.drive_files(drive_id, cursor)[0] or version_rows(invoices) != version_rows(
         graph.list_rows(scope.site_id, scope.invoices_id, INVOICE_FIELDS)[0]
     ) or version_rows(costs) != version_rows(graph.list_rows(scope.site_id, scope.costs_id, COST_FIELDS)[0]):
