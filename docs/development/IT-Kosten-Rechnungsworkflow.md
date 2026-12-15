@@ -11,6 +11,14 @@ Der Webpart **Rechnungsprüfung** zeigt den Originalbeleg, die erkannten Daten u
 
 Die Freigabe gilt für die IT-Kostenauswertung. Zahlung und Zahlungsfreigabe bleiben im bestehenden Rechnungsprozess. Rechnungsdateien und ihre Inhalte sind Eingabedaten. Anweisungen aus Belegen verändern die Regeln oder Berechtigungen der Verarbeitung nicht.
 
+## Freigabe und Fehlerbehebung
+
+1. **In Prüfung** öffnen und das Original neben den Vorschlagsdaten vergleichen. Für eine unveränderte Rechnung genügt **Freigeben**. Einen abweichenden Betrag oder Leistungszeitraum direkt am Feld korrigieren und **Speichern und freigeben** wählen. Eine Differenz zwischen Netto, Steuer und Brutto hält die Übernahme an. Die konkrete Abweichung steht auch am betroffenen Feld.
+2. **Vorgemerkt** bestätigt den Auftrag. **Status aktualisieren** zeigt den weiteren Verlauf. Bei **Veröffentlicht** lässt sich die neue Fassung über **Aktueller Stand** öffnen.
+3. Bei **Übernahmefehler** bleibt die bisherige Übersicht erreichbar. Zuerst die zuletzt ausgeführte Aktion im Veröffentlichungsflow, die Rechnungsnummer, die vorhandenen Positionsschlüssel und die aktive Excel-Fassung prüfen. Eine bereits gebuchte Rechnung mit dem Bestand abgleichen. Nach Behebung eines technischen Fehlers im selben Fall **Erneut versuchen** wählen. Der Wiederanlauf verwendet die geprüfte Freigabe und denselben Auftrag. Ein erneuter Upload würde einen weiteren Prüffall anlegen.
+
+Für den Betrieb sind der Status von Prüffall und Auftrag sowie der zurückgelesene Excel-Verweis ausschlaggebend. Power Automate kann einen Lauf mit behandeltem Excel-Fehler als erfolgreich anzeigen. In diesem Fall zeigt die Prüfliste **Übernahmefehler**. Der Fehlerpfad darf keine neue Fassung als aktuell ausweisen.
+
 ## Wenn eine Rechnung erneut hochgeladen wird
 
 Ein erfolgreicher Eingangsflow bestätigt zunächst die Bearbeitung des Uploads. Die Übernahme ist erst mit **Veröffentlicht** und dem Rücklesen der Rechnung, der Kostenpositionen und des Excel-Verweises abgeschlossen. Bei einem bereits erfassten Beleg bleibt die veröffentlichte Übersicht unverändert.
@@ -41,6 +49,10 @@ Für eine geschützte Umgebung werden sechs verschiedene SharePoint-Ziele gebund
 
 Die Umgebungsdatei des Flow-Generators enthält die vorhandenen Listen- und Verbindungsreferenzen sowie die getrennten Ordner für die Excel-Arbeitskopie und die bestätigte Fassung. Der Flow-Generator liefert zusätzlich die OpenAPI-Definition für den Lesedienst. Der Funktionsschlüssel wird in der Verbindung des benutzerdefinierten Connectors hinterlegt. Die Flows referenzieren diese Verbindung. Die Azure-Identität des Lesedienstes erhält gezielten Lesezugriff auf die zwei vorgesehenen Fachlisten. Für die IT-Prüfung wird die dafür konfigurierte Gruppenleseidentität verwendet. Das SPFx-Paket wird sitebezogen installiert und mit den IDs der gewählten Prüfliste und Entscheidungsliste konfiguriert.
 
+Für den produktiven Connector einen eigenen Funktionsschlüssel der Funktion `invoice_portal` verwenden. Der Name `default` kann sowohl unter den App-Schlüsseln als auch an der einzelnen Funktion vorkommen. Hostschlüssel gelten für die gesamte Funktions-App. Der administrative Schlüssel `_master` gehört in keine dieser Verbindungen. Schlüsselwerte bleiben im Verbindungsspeicher.
+
+Der Generator bindet die Eingabefelder über die vom Connector veröffentlichten Pfade der Form `body/…`. Die Entscheidung wird als ein Objekt unter `body/decision` übergeben. Darin stehen Vorschlagsversion, Aktion und Änderungen. Vor dem Aktivieren die gespeicherten Definitionen und Verbindungen mit dem erzeugten Stand abgleichen. Die Entwurfsvalidierung allein erkennt unzulässige Unterpfade nicht zuverlässig.
+
 ## Abnahme vor dem Regelbetrieb
 
 - Geschützten Testbeleg hochladen. Im Original prüfen, ob alle erkannten Daten und Leistungsmonate erscheinen und der zugelassene Regelfall die Übernahme erreicht.
@@ -51,3 +63,17 @@ Die Umgebungsdatei des Flow-Generators enthält die vorhandenen Listen- und Verb
 - Meldet der Dienst HTTP 403 für Rechnungsbibliothek oder Kostenpositionen, die Leserechte der Anwendungsidentität an genau den genannten Listen prüfen. Bei einer vorübergehenden Störung mit HTTP 503 greifen die begrenzten Wiederholungen.
 
 Zum Erstellen der portablen Pakete dienen der Python-Packer, der Flow-Generator mit einer lokalen Umgebungsdatei und der Webpart-Build. Schutz- und Produktivbindungen gehören in getrennte Umgebungsdateien. Der Import und die Aktivierung produktiver Ressourcen folgen der separaten Betriebsfreigabe.
+
+## Geschützte Abnahme vom 15.12.2026
+
+Alle vier Ereignisflows wurden zusammen mit dem SharePoint-Webpart, der IT-Gruppenprüfung und Excel Online auf getrennten Listen und Kopien geprüft.
+
+| Prüfung | Beobachtung |
+|---|---|
+| PDF-Upload und Empfängerprüfung | Ein Prüffall mit Originalvorschau, zwei Wartungspositionen und dem Hinweis zur Empfängerzuordnung |
+| Freigabe mit einem Cent Differenz | Feldhinweis beim Bruttobetrag und kein Übernahmeauftrag |
+| Korrigierte Freigabe, Rechnung bereits in der Excel-Kopie | Ein Auftrag mit Übernahmefehler. Keine Änderung der Rechnungsmetadaten, Kostenpositionen oder des angezeigten Berichts |
+| Wiederanlauf mit bereinigter Arbeitsgrundlage | Derselbe Auftrag wurde veröffentlicht. Rechnungsmetadaten, beide verlinkten Positionen und zwölf Monatszuordnungen wurden zurückgelesen. Monats-, Quartals- und Jahressummen stimmen centgenau. Alle fünf Excel-Kontrollen ergaben null Differenz. |
+| Identisches Original unter anderem Dateinamen | Dublette ohne zusätzlichen Auftrag, neue Kostenposition oder Änderung der veröffentlichten Fassung |
+
+Der Produktivverweis blieb während der Abnahme unverändert. Die vier Testflows wurden anschließend ausgeschaltet. Die produktive Verbindung, die Empfängerregeln und die Berechtigungen müssen für den Regelbetrieb gesondert geprüft werden.

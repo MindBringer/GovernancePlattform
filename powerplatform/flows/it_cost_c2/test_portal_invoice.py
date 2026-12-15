@@ -421,7 +421,40 @@ class NativeWorkflowContractTest(unittest.TestCase):
                     self.assertEqual(payload["host"]["operationId"],operation["operationId"])
                     args = payload["parameters"]
                     self.assertIn(args["operation"],operation["parameters"][0]["enum"])
-                    self.assertLessEqual(args["body"].keys(),operation["parameters"][1]["schema"]["properties"].keys())
+                    paths = set(args) - {"operation"}
+                    self.assertTrue(paths)
+                    self.assertTrue(all(path.startswith("body/") and path.count("/") == 1 and not isinstance(args[path], dict)
+                                        for path in paths))
+                    fields = {path.split("/")[1] for path in paths}
+                    self.assertLessEqual(fields, operation["parameters"][1]["schema"]["properties"].keys())
+
+    def test_connector_parameters_match_the_copilot_studio_input_paths(self):
+        calls = {}
+        for flow in self.flows.values():
+            for name, node in all_actions(flow["definition"]["actions"]):
+                payload = node.get("inputs")
+                if isinstance(payload, dict) and payload.get("host", {}).get("connectionName") == "invoice_service":
+                    calls[name] = payload["parameters"]
+        release = {"draft", "packet", "authority", "actor", "resume"}
+        expected = {
+            "Analyse_Invoice": {"item"},
+            "Validate_Decision": {"draft", "actor", "decision"},
+            "Authorize_Recovery": {"actor"},
+            "Read_Recovery_Draft": {"item", "sourceUrl", "legacy", "existing"},
+            "Verify_Current_Original": release | {"beforeWorkbook"},
+            "Recheck_Original": release,
+        }
+        self.assertEqual(set(calls), set(expected))
+        for name, paths in expected.items():
+            with self.subTest(action=name):
+                self.assertEqual(set(calls[name]), {"operation"} | {"body/" + key for key in paths})
+        self.assertEqual(calls["Analyse_Invoice"]["body/item"], "@int(triggerBody()?['ID'])")
+        decision = calls["Validate_Decision"]["body/decision"]
+        self.assertTrue(decision.startswith("@setProperty("))
+        for field in ("['ExpectedVersion']", "['Decision']", "json(if(empty(", "['Changes']"):
+            self.assertIn(field, decision)
+        self.assertTrue(calls["Validate_Decision"]["body/draft"].startswith("@json("))
+        self.assertIs(calls["Verify_Current_Original"]["body/beforeWorkbook"], True)
 
     def test_binding_targets_must_be_distinct(self):
         invalid = deepcopy(config())

@@ -146,7 +146,9 @@ def http_sharepoint(settings, name, uri, previous=None, *, body=None, match=None
 
 
 def service(settings, name, operation, body, previous=None):
-    node = op(settings, name, "ProcessInvoice", {"operation": operation, "body": body}, previous, connection=SERVICE_CONNECTION)
+    # Bind top-level body properties. Object-valued parameters remain whole expressions.
+    parameters = {"operation": operation, **{"body/" + key: value for key, value in body.items()}}
+    node = op(settings, name, "ProcessInvoice", parameters, previous, connection=SERVICE_CONNECTION)
     node["inputs"]["retryPolicy"] = {"type":"exponential","count":3,"interval":"PT30S"}
     return node
 
@@ -365,8 +367,11 @@ def decision_flow(settings):
     steps = accepted["actions"]
     steps["Validate_Decision"] = service(settings,"Validate_Decision","decision",{
         "draft":f"@json({CASE}?['InvoiceDraft'])","actor":"@body('Resolve_Author')?['id']",
-        "decision":{"expectedVersion":f"@{REQUEST}?['ExpectedVersion']","action":f"@{REQUEST}?['Decision']",
-                    "changes":f"@json(if(empty({REQUEST}?['Changes']),'{{}}',{REQUEST}?['Changes']))"},
+        "decision":dynamic({
+            "expectedVersion":f"{REQUEST}?['ExpectedVersion']",
+            "action":f"{REQUEST}?['Decision']",
+            "changes":f"json(if(empty({REQUEST}?['Changes']),'{{}}',{REQUEST}?['Changes']))",
+        }),
     })
     processed = condition("Decision_Can_Be_Stored","Validate_Decision",
         f"contains(createArray('draft','approved','rejected','Freigabebereit','In Prüfung','Dublette prüfen','Dublette','Kein Rechnungsbeleg'),coalesce({DECISION}?['status'],''))",{})
