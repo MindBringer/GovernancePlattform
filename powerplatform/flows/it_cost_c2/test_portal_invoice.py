@@ -125,6 +125,42 @@ class PortalReviewTest(unittest.TestCase):
                     self.assertIn(("invoice.buyer", "SOURCE_CONFLICT"),
                                   {(problem["field"], problem["code"]) for problem in messages})
 
+    def test_conflicting_xml_buyers_require_it_review_and_keep_the_lines(self):
+        for extra in (b"<Name>Andere GmbH</Name>",
+                      b"</BuyerTradeParty><BuyerTradeParty><Name>Andere GmbH</Name>"):
+            with self.subTest(extra=extra):
+                data = CII.replace(b"</BuyerTradeParty>", extra + b"</BuyerTradeParty>")
+                draft = read_original(data, source(data, "invoice.xml"), BUYERS)
+                status, messages, proposal = assess(draft, Inventory(True), BUYERS)
+                self.assertEqual(status, "In Prüfung")
+                self.assertIsNone(proposal)
+                self.assertEqual(len(draft["lines"]), 1)
+                self.assertIsNone(draft["invoice"]["buyer"])
+                self.assertIn("ACCOUNT", {problem["code"] for problem in messages})
+
+    def test_ubl_uses_one_legal_recipient_even_when_a_trade_name_exists(self):
+        party = ("<AccountingCustomerParty><Party><PartyName><Name>Handelsname</Name></PartyName>"
+                 "<PartyLegalEntity><RegistrationName>Beispiel GmbH</RegistrationName></PartyLegalEntity>"
+                 "</Party></AccountingCustomerParty>")
+        for parties, expected in ((party, BUYERS[0]), (party + party.replace("Beispiel", "Andere"), None)):
+            with self.subTest(parties=parties):
+                data = ('<Invoice xmlns="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2">'
+                        + parties + '</Invoice>').encode()
+                draft = read_original(data, source(data, "invoice.xml"), BUYERS)
+                self.assertEqual(draft["invoice"]["buyer"], expected)
+
+    def test_nested_pdf_billing_conflict_is_checked_against_the_xml(self):
+        for name, automatic in ((BUYERS[0], True), ("Andere GmbH", False)):
+            with self.subTest(name=name):
+                inner = pdf_with_text("Rechnungsadresse: " + name, (("invoice.xml", CII),))
+                wrapper = pdf_with_text("Anhang", (("original.pdf", inner),))
+                draft = read_original(wrapper, source(wrapper), BUYERS)
+                status, messages, proposal = assess(draft, Inventory(True), BUYERS)
+                self.assertEqual(proposal is not None, automatic)
+                if not automatic:
+                    self.assertEqual(status, "In Prüfung")
+                    self.assertIn("SOURCE_CONFLICT", {problem["code"] for problem in messages})
+
     def test_embedded_original_once_and_cent_exact_automatic_release(self):
         draft, status, proposal = approved_example()
         self.assertEqual(status,"Freigabebereit")

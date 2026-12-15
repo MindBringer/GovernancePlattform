@@ -15,7 +15,7 @@ Die Freigabe gilt für die IT-Kostenauswertung. Zahlung und Zahlungsfreigabe ble
 
 Für die automatische Übernahme muss der vollständige Empfängername in der konfigurierten Liste stehen. Groß- und Kleinschreibung und unterschiedliche Abstände werden beim Vergleich vereinheitlicht. Ein abweichender Rechtsformzusatz führt zur IT-Prüfung.
 
-Bei Rechnungs-XML zählt der dort ausgewiesene Käufer. Widerspricht ihm eine ausdrücklich bezeichnete Rechnungsadresse im PDF, zeigt die Prüfung den Konflikt am Feld **Rechnungsempfänger**. Bei PDF-Dateien ohne eigenes Lieferantenlayout wertet der Dienst die Zeile **Rechnungsadresse**, **Rechnungsanschrift** oder **Rechnungsempfänger** mit dem Namen in derselben oder der direkt folgenden Zeile aus. Eine bloße Nennung im Fließtext oder in der Lieferadresse reicht für die automatische Übernahme nicht aus. Fehlt die eindeutige Zuordnung, prüft die IT den Namen am Original und ergänzt oder korrigiert ihn im Formular.
+Rechnungs-XML muss genau einen Käufer mit eindeutigem Namen ausweisen. Bei UBL hat der eingetragene Firmenname Vorrang vor dem Handelsnamen. Widerspricht eine ausdrücklich bezeichnete Rechnungsadresse im PDF oder einem eingebetteten Original dem XML, zeigt die Prüfung den Konflikt am Feld **Rechnungsempfänger**. Bei PDF-Dateien ohne eigenes Lieferantenlayout wertet der Dienst die Zeile **Rechnungsadresse**, **Rechnungsanschrift** oder **Rechnungsempfänger** mit dem Namen in derselben oder der direkt folgenden Zeile aus. Eine bloße Nennung im Fließtext oder in der Lieferadresse reicht für die automatische Übernahme nicht aus. Fehlt die eindeutige Zuordnung, prüft die IT den Namen am Original und ergänzt oder korrigiert ihn im Formular.
 
 ## Freigabe und Fehlerbehebung
 

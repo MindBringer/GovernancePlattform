@@ -4,6 +4,7 @@ from datetime import date
 from decimal import Decimal, DecimalException
 from hashlib import sha256
 from io import BytesIO
+from itertools import chain
 import re
 from xml.etree import ElementTree as ET
 
@@ -66,6 +67,18 @@ def day(value):
         return None
 
 
+def party_name(root, party_path, *name_paths):
+    """Require one party and one full name in the most specific available field."""
+    parties = root.findall(party_path)
+    if len(parties) != 1:
+        return None
+    for path in name_paths:
+        fields = parties[0].findall(path)
+        if fields:
+            return fields[0].text if len(fields) == 1 and len(fields[0]) == 0 else None
+    return None
+
+
 def cii(root):
     transaction = root.find("./{*}SupplyChainTradeTransaction")
     if transaction is None:
@@ -75,7 +88,8 @@ def cii(root):
     totals = "./{*}SpecifiedTradeSettlementHeaderMonetarySummation/"
     invoice = {
         "vendor": text(agreement, "./{*}SellerTradeParty/{*}Name"),
-        "buyer": text(agreement, "./{*}BuyerTradeParty/{*}Name"),
+        "buyer": party_name(root, "./{*}SupplyChainTradeTransaction/{*}ApplicableHeaderTradeAgreement/{*}BuyerTradeParty",
+                            "./{*}Name"),
         "number": text(root, "./{*}ExchangedDocument/{*}ID"),
         "date": day(text(root, "./{*}ExchangedDocument/{*}IssueDateTime/{*}DateTimeString")),
         "due": day(text(settlement, "./{*}SpecifiedTradePaymentTerms/{*}DueDateDateTime/{*}DateTimeString")),
@@ -113,10 +127,9 @@ def cii(root):
 
 def ubl(root):
     def party(kind):
-        prefix = f"./{{*}}Accounting{kind}Party/{{*}}Party/"
-        return text(root, prefix + "{*}PartyLegalEntity/{*}RegistrationName") or text(
-            root, prefix + "{*}PartyName/{*}Name"
-        )
+        return party_name(root, f"./{{*}}Accounting{kind}Party/{{*}}Party",
+                          "./{*}PartyLegalEntity/{*}RegistrationName", "./{*}PartyName/{*}Name")
+
     totals = "./{*}LegalMonetaryTotal/"
     currency = text(root, "./{*}DocumentCurrencyCode")
     tax = next((element.text for element in root.findall("./{*}TaxTotal/{*}TaxAmount")
@@ -393,7 +406,9 @@ def read_original(payload, source, allowed_buyers):
         if payload.startswith(b"%PDF-"):
             documents, pdfs, contents = pdf_evidence(payload)
             visible = "\n".join(pdfs[source["sha256"]])
-            labelled, recipient = printed_buyer(pdfs[source["sha256"]], allowed_buyers)
+            # An XML invoice may be attached to a PDF inside the uploaded cover document.
+            pages = chain.from_iterable(pdfs.values()) if documents else pdfs[source["sha256"]]
+            labelled, recipient = printed_buyer(pages, allowed_buyers)
             found = visible_header(visible, recipient)
             if re.search(r"Zahlungsaufforderung", visible, re.I) and re.search(r"keine Rechnung", visible, re.I) and not documents:
                 document = "payment_request"
