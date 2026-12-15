@@ -236,8 +236,8 @@ def keep_result(settings, name, case, case_etag, body, previous=None, source=Fal
         "InvoiceDraft":f"string({draft})", "IntakeStatus":status,
         "ProposalData":f"if(empty({packet}),'',string({packet}))",
         "ProposalVersion":f"coalesce({packet}?['version'],'')",
-        "ReviewState":f"if(equals({body}?['status'],'approved'),'Freigabebereit',"
-                      f"if(equals({body}?['status'],'Freigabebereit'),'Freigabebereit','Offen'))",
+        "ReviewState":f"if(contains(createArray('Dublette','Kein Rechnungsbeleg'),{status}),'Abgelehnt',"
+                      f"if(equals({status},'Freigabebereit'),'Freigabebereit','In Prüfung'))",
         "ReleaseStatus":f"if(empty({packet}),'','Vorgemerkt')",
         "Resolution":f"if(empty({draft}?['issues']),'',first({draft}?['issues'])?['message'])",
         "ActiveRequest":"''",
@@ -355,6 +355,7 @@ def decision_flow(settings):
     inner["Read_Case"] = http_sharepoint(settings,"Read_Case",item(settings,"review",case_id,CASE_FIELDS),"Resolve_Author")
     accepted = condition("Verify_Ready_For_Decision","Read_Case",all_of(
         f"equals({CASE}?['Id'],{case_id})", genuine_tag(etag("Read_Case")),
+        f"not(contains(createArray('Dublette','Kein Rechnungsbeleg'),coalesce({CASE}?['IntakeStatus'],'')))",
         f"not(empty({CASE}?['InvoiceDraft']))", f"not(empty(body('Resolve_Author')?['id']))",
         f"or(equals(toLower(coalesce(body('Resolve_Author')?['userPrincipalName'],'')),toLower({REQUEST}?['Author']?['EMail'])),"
         f"equals(toLower(coalesce(body('Resolve_Author')?['mail'],'')),toLower({REQUEST}?['Author']?['EMail'])))",
@@ -368,7 +369,7 @@ def decision_flow(settings):
                     "changes":f"@json(if(empty({REQUEST}?['Changes']),'{{}}',{REQUEST}?['Changes']))"},
     })
     processed = condition("Decision_Can_Be_Stored","Validate_Decision",
-        f"contains(createArray('draft','approved','rejected','Freigabebereit','In Prüfung','Dublette','Kein Rechnungsbeleg'),coalesce({DECISION}?['status'],''))",{})
+        f"contains(createArray('draft','approved','rejected','Freigabebereit','In Prüfung','Dublette prüfen','Dublette','Kein Rechnungsbeleg'),coalesce({DECISION}?['status'],''))",{})
     processed["runAfter"] = {"Validate_Decision":EXPLICIT_RESULTS}
     processed["else"]["actions"]["Report_Decision_Failure"] = request_result(settings,"Report_Decision_Failure","Korrektur nötig",
         f"coalesce({DECISION}?['reason'],'Die Anfrage konnte nicht geprüft werden. Erneut abrufen.')")

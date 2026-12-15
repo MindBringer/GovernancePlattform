@@ -10,8 +10,8 @@ from xml.etree import ElementTree as ET
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 
-from invoice import ReviewRequired, extract, norm
-from portal_review import CONTRACT, INVOICE_FIELDS, LINE_FIELDS, bind, issue
+from invoice import ReviewRequired, extract, norm, telekom
+from portal_review import CONTRACT, INVOICE_FIELDS, LINE_FIELDS, bind, fingerprint, issue, normalize_number
 
 MONTHS = tuple("Januar Februar März April Mai Juni Juli August September Oktober November Dezember".split())
 DE_AMOUNT = r"[-−]?(?:\d{1,3}(?:\.\d{3})+|\d+),\d{2}"
@@ -94,8 +94,13 @@ def cii(root):
         unit = amount(text(row, price + "{*}ChargeAmount"))
         if base not in (None, "1") and Decimal(base) != 1:
             unit = None  # The editor needs the effective price per invoice unit.
+        fees = {norm(text(prop, "./{*}Value") or "") for prop in row.findall(
+            "./{*}SpecifiedTradeProduct/{*}ApplicableProductCharacteristic")
+            if norm(text(prop, "./{*}Description") or "") in ("gebuehrenbezeichnung", "gebührenbezeichnung")}
+        once = norm(invoice.get("vendor") or "") == "telekom deutschland gmbh" and fees == {"einmalig"}
         rows.append({
             "number": str(index), "label": text(row, "./{*}SpecifiedTradeProduct/{*}Name"),
+            **({"recurrence": "Einmalig"} if once else {}),
             "quantity": qty, "unit_cents": unit,
             "net_cents": amount(text(row, line_settlement + "{*}SpecifiedTradeSettlementLineMonetarySummation/{*}LineTotalAmount")),
             "tax_percent": number(text(row, TAX_LINE)),
@@ -274,7 +279,8 @@ def classification(vendor, row):
             (r"dark\s*trace", "IT-Sicherheit", "Darktrace", "Monatlich"),
             (r"trend\s*micro|patchmanagement|schwachstellenanalyse", "IT-Sicherheit", "Telekom", "Monatlich"),
             (r"visio", "Lizenzkosten", "Visio-Lizenzen", "Mengenabhängig"),
-            (r"administrations.service|managed workplace|edv service", "Dienstleistung", "Telekom", "Monatlich"),
+            (r"edv service", "Dienstleistung", "Telekom", row.get("recurrence")),
+            (r"administrations.service|managed workplace", "Dienstleistung", "Telekom", "Monatlich"),
             (r"managed ip|cloud connect.*lte", "Internet und Telefonie", "Telekom", "Monatlich"),
             (r"microsoft 365|microsoft teams premium", "Lizenzkosten", "M365-Lizenzen", "Mengenabhängig"),
             (r"teamviewer", "Lizenzkosten", "Telekom", "Mengenabhängig"),
@@ -302,10 +308,55 @@ def classification(vendor, row):
     return None, None, None, None
 
 
+def visible_signature(invoice):
+    """Include the buyer, material, order, quantity, dates and amounts, independent of PDF packaging."""
+    return fingerprint({k: v for k, v in invoice.items() if k != "source_pages"})
+
+
+def compare_telekom(pages, invoice, rows):
+    """Compare the actual visible invoice with its CII before trusting either service period."""
+    try:
+        printed = telekom(pages)
+    except (ReviewRequired, ValueError, IndexError):
+        return None, [issue("invoice", "SOURCE_CONFLICT",
+                            "Die sichtbaren Telekom-Positionen lassen sich nicht vollständig mit dem XML abgleichen.")], {}
+    if (normalize_number(printed["number"]) != normalize_number(invoice.get("number"))
+            or any(norm(printed[k]) != norm(invoice.get(k) or "") for k in ("vendor", "buyer"))
+            or any(printed[k] != invoice.get(k) for k in ("date", "currency", "net_cents", "tax_cents", "gross_cents"))
+            or len(printed["lines"]) != len(rows)):
+        return None, [issue("invoice", "SOURCE_CONFLICT",
+                            "Rechnungskopf, Summen oder Anzahl der Positionen weichen zwischen PDF und XML ab.")], {}
+    problems, evidence = [], {}
+    for index, (shown, row) in enumerate(zip(printed["lines"], rows)):
+        path = f"lines.{index}"
+        if (norm(shown["label"]) != norm(row.get("label") or "")
+                or any(shown[k] != row.get(k) for k in ("unit_cents", "net_cents"))
+                or any(not number(row.get(k)) or Decimal(str(shown[k])) != Decimal(str(row[k]))
+                       for k in ("quantity", "tax_percent"))):
+            problems.append(issue(path + ".label", "SOURCE_CONFLICT",
+                                  f"Position {index + 1} weicht bei Leistung, Menge, Preis oder Steuer vom XML ab."))
+            continue
+        if (shown["start"], shown["end"]) == (row["start"], row["end"]):
+            continue
+        start, end = row["start"] or "offen", row["end"] or "offen"
+        point = shown["start"] == shown["end"] and row.get("recurrence") == "Einmalig"
+        period = shown["start"] if point else f"{shown['start']} bis {shown['end']}"
+        problems.append(issue(path + ".start", "PERIOD_CONFLICT",
+                              f"Position {index + 1} im PDF gilt für {period}. Im XML steht {start} bis {end}. "
+                              "Bitte den Leistungszeitraum am Original vergleichen."))
+        if point:
+            for key in ("start", "end"):
+                row[key] = shown[key]
+                evidence[path + "." + key] = "Bereitstellung im PDF, im XML als einmalig bezeichnet"
+    reliable = all(problem["code"] == "PERIOD_CONFLICT" for problem in problems)
+    return visible_signature(printed) if reliable else None, problems, evidence
+
+
 def read_original(payload, source, allowed_buyers):
     if len(payload) > CONTRACT["limits"]["pdfBytes"]:
         raise ValueError("Source size limit exceeded")
     found, rows, source_issues, rules = {}, [], [], set()
+    printed_key, period_evidence = None, {}
     method, document, original_hash, reference = "partial", "unknown", source["sha256"], "PDF"
     try:
         if payload.startswith(b"%PDF-"):
@@ -318,7 +369,10 @@ def read_original(payload, source, allowed_buyers):
                 original_hash, (found, rows, document) = next(iter(documents.items()))
                 method, reference = "structured", "Eingebettetes Rechnungs-XML"
                 observed_period = date_range(visible)
-                if observed_period and len(rows) == 1 and (rows[0].get("start"), rows[0].get("end")) != observed_period:
+                if "telekom deutschland gmbh" in norm(visible) or norm(found.get("vendor") or "") == "telekom deutschland gmbh":
+                    printed_key, conflicts, period_evidence = compare_telekom(pdfs[source["sha256"]], found, rows)
+                    source_issues.extend(conflicts)
+                elif observed_period and len(rows) == 1 and (rows[0].get("start"), rows[0].get("end")) != observed_period:
                     source_issues.append(issue("lines.0.start", "PERIOD_CONFLICT",
                         f"Sichtbeleg {observed_period[0]} bis {observed_period[1]}, XML {rows[0].get('start')} bis {rows[0].get('end')}. Zeitraum am Original klären."))
             elif len(documents) <= 1 and len(pdfs) <= 2:
@@ -351,7 +405,9 @@ def read_original(payload, source, allowed_buyers):
     for index, row in enumerate(rows):
         evidence.update({f"lines.{index}.{key}": reference for key, value in row.items()
                          if key != "number" and value is not None})
+    evidence.update(period_evidence)
     return bind({
+        **({"printedKey": printed_key} if printed_key else {}),
         "source": source, "originalHash": original_hash, "document": document, "method": method,
         "invoice": {key: value for key, value in found.items() if key in INVOICE_FIELDS},
         "lines": rows, "evidence": evidence, "sourceIssues": source_issues, "issues": [],

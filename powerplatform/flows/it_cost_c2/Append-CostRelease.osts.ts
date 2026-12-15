@@ -24,6 +24,17 @@ interface CostRelease {
 
 type Value = string | number | boolean;
 
+function invoiceIdentity(value: Value): string {
+  const text = String(value).normalize("NFKC").trim().toLowerCase().replace(/\s+/g, " ");
+  return /^\d+$/.test(text) ? text.replace(/^0+(?=\d)/, "") : text;
+}
+
+function alreadyRecorded(number: string, filename: string, positions: Value[][], invoices: Value[][]): boolean {
+  const id = invoiceIdentity(number);
+  return !id || positions.some(row => invoiceIdentity(row[1]) === id) ||
+    invoices.some(row => row[0] === filename || invoiceIdentity(row[1]) === id);
+}
+
 interface ReportingPeriod {
   key: string;
   level: "Jahr" | "Quartal" | "Monat";
@@ -203,8 +214,9 @@ function main(workbook: ExcelScript.Workbook, approvedCase: string): string {
     }
   }
   if (total !== proposal.net_cents) throw new Error("Positionssumme weicht vom Beleg ab");
-  if (positions.getRangeBetweenHeaderAndTotal().getValues().some(row => keys.has(String(row[0]))) ||
-      invoices.getRangeBetweenHeaderAndTotal().getValues().some(row => row[0] === filename || row[1] === proposal.number)) {
+  const existingPositions = positions.getRangeBetweenHeaderAndTotal().getValues();
+  if (existingPositions.some(row => keys.has(String(row[0]))) ||
+      alreadyRecorded(proposal.number, filename, existingPositions, invoices.getRangeBetweenHeaderAndTotal().getValues())) {
     throw new Error("Beleg oder Positionsschlüssel bereits erfasst");
   }
   if (!summary.getRange("D29:D33").getValues().every(row => cents(row[0]) === 0)) {

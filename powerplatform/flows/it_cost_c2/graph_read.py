@@ -19,6 +19,10 @@ class ReadFailed(Exception):
     pass
 
 
+class ReadDenied(ReadFailed):
+    """Distinguish a missing permission from a transient failure without exposing Graph URLs."""
+
+
 class GraphRead:
     def __init__(self, token: str, sharepoint_host: str, seconds: float = 85):
         self._authorization = {"Authorization": "Bearer " + token}
@@ -82,6 +86,8 @@ class GraphRead:
 
     def json(self, url: str) -> dict:
         with self._get(url, use_graph_token=True) as response:
+            if response.status_code == 403:
+                raise ReadDenied()
             if response.status_code != 200:
                 raise ReadFailed(f"Graph status {response.status_code}")
             try:
@@ -155,6 +161,8 @@ class GraphRead:
         chunks = [] if keep_bytes else None
         try:
             with response:
+                if response.status_code == 403:
+                    raise ReadDenied()
                 if response.status_code != 200:
                     raise ReadFailed(f"File content status {response.status_code}")
                 for chunk in response.iter_content(chunk_size=65536):

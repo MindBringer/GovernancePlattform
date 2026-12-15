@@ -16,10 +16,12 @@ from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 from build_portal_flows import Bindings, build_portal_flows, connector
+from graph_read import ReadDenied, ReadFailed
 from package_portal_service import package
 from portal_extract import read_original
-from portal_function import recover_intake, response
-from portal_review import Inventory, InvalidDecision, apply_decision, assess, bind, publication_packet
+from portal_function import decision_result, intake_result, recover_intake, response, verify_publication
+from portal_inventory import Scope, collect
+from portal_review import Inventory, InvalidDecision, apply_decision, assess, bind, normalize_number, publication_packet
 
 SITE = "https://example.sharepoint.com/sites/Acceptance"
 BUYERS = ("Beispiel GmbH",)
@@ -184,6 +186,156 @@ class PortalReviewTest(unittest.TestCase):
                 self.assertIn("architecture/it-cost-review.yaml",files)
                 self.assertIn("powerplatform/flows/it_cost_c2/portal_function.py",files)
                 self.assertFalse(any("settings" in name.lower() or "env" in name.lower() for name in files))
+
+
+PRINTED = """Telekom Deutschland GmbH      Datum 07.11.2026
+Rechnungsnummer 12345678
+Beispiel GmbH          Ihr Ansprechpartner
+000001    Mat.-Nr. 100-100   EDV Service Juli
+KD-Auftrag: 001/01
+Bereitstellung: 01.07.2026  4,75LE   10,00   47,50  AD
+Summe der oben aufgeführten Beträge  47,50
+Umsatzsteuer 19,00 % (AD) auf 47,50   9,03
+Rechnungsbetrag 56,53"""
+
+
+def service_xml():
+    return (CII.replace(b"INV-104", b"0012345678").replace(b"20261207", b"20261107")
+            .replace(b"WendMAX", b"Telekom Deutschland GmbH")
+            .replace(b"Funk-Internetzugang November", b"EDV Service Juli")
+            .replace(b"</SpecifiedTradeProduct>",
+                     b"<ApplicableProductCharacteristic><Description>Gebuehrenbezeichnung</Description>"
+                     b"<Value>Einmalig</Value></ApplicableProductCharacteristic></SpecifiedTradeProduct>")
+            .replace(b">1</BilledQuantity>", b">4.750</BilledQuantity>")
+            .replace(b">100.00</ChargeAmount>", b">10.0000</ChargeAmount>")
+            .replace(b">100.00<", b">47.50<").replace(b">19.00<", b">9.03<").replace(b">119.00<", b">56.53<")
+            .replace(b"20261101", b"20260701").replace(b"20261130", b"20260701"))
+
+
+class FixtureInventory:
+    def __init__(self):
+        self.scope = Scope(SITE, "site", "invoices", "costs", "/sites/Acceptance/Invoices", BUYERS)
+        self.files = {1: pdf_with_text(PRINTED)}
+        self.old = SITE + "/Invoices/previous%20(1).pdf"
+        self.new = SITE + "/Invoices/new.pdf"
+        self.invoices = {"1": {"fields": {"FileLeafRef": "previous (1).pdf", "Title": "Rechnung 12345678",
+                                          "VendorName": "Telekom Deutschland GmbH", "AmountDue": 56.53,
+                                          "InvoiceDate": "2026-11-06T23:00:00Z", "_UIVersionString": "2.0"}},
+                         "2": {"fields": {"FileLeafRef": "new.pdf", "_UIVersionString": "1.0"}}}
+        self.costs = {"7": {"fields": {
+            "field_2": "Telekom Deutschland GmbH", "field_7": 47.50, "field_8": 4.75, "field_9": 10,
+            "field_10": 19, "field_11": "2026-06-30T22:00:00Z", "field_12": "2026-06-30T22:00:00Z",
+            "field_13": "2026-11-06T23:00:00Z", "field_14": "12345678",
+            "field_15": {"Url": self.old.replace("(1)", "%281%29")}}}}
+
+    def library_id(self, site, library):
+        return "drive"
+
+    def list_rows(self, site, target, fields):
+        rows = self.invoices if target == "invoices" else self.costs
+        return {key: {"fields": {k: v for k, v in row["fields"].items() if k in fields}}
+                for key, row in rows.items()}, 1
+
+    def drive_files(self, drive, cursor=None):
+        if cursor:
+            return {}, cursor
+        return {str(i): {"file": {}, "name": self.invoices[str(i)]["fields"]["FileLeafRef"],
+                         "sharepointIds": {"listItemId": str(i)}, "webUrl": url}
+                for i, url in ((1, self.old), (2, self.new))}, "delta"
+
+    def read_file(self, drive, entry, keep_bytes):
+        data = self.files[int(entry["sharepointIds"]["listItemId"])]
+        return sha256(data).hexdigest(), data if keep_bytes else None
+
+    def analyze(self, xml, visible=PRINTED):
+        self.files[2] = pdf_with_text(visible, (("invoice.xml", xml),))
+        return intake_result(collect(self, self.scope, 2), BUYERS)
+
+
+class PostedInvoiceTest(unittest.TestCase):
+    def test_denied_lists_are_identified_before_document_access_and_transient_errors_still_retry(self):
+        graph = FixtureInventory()
+        with patch.object(graph, "list_rows", side_effect=ReadDenied()), patch.object(graph, "read_file") as read:
+            with self.assertRaisesRegex(InvalidDecision, "Rechnungsbibliothek und Kostenpositionen .*403"):
+                collect(graph, graph.scope, 2)
+            read.assert_not_called()
+        with patch.object(graph, "list_rows", side_effect=ReadFailed()):
+            with self.assertRaises(ReadFailed):
+                collect(graph, graph.scope, 2)
+
+    def test_normalized_number_only_drops_numeric_padding(self):
+        self.assertEqual(normalize_number("0012345678"), normalize_number(12345678))
+        self.assertNotEqual(normalize_number("0012-A"), normalize_number("12-A"))
+
+    def test_printed_duplicate_needs_complete_verified_posting(self):
+        graph = FixtureInventory()
+        result = graph.analyze(service_xml())
+        self.assertEqual(result["status"], "Dublette")
+        self.assertIsNone(result["packet"])
+        self.assertEqual(result["draft"]["booking"]["url"], graph.old)
+        for field, value in (("field_7", 47.49), ("field_11", "2026-07-02"),
+                             ("field_15", {"Url": SITE + "/Invoices/missing.pdf"})):
+            other = FixtureInventory()
+            other.costs["7"]["fields"][field] = value
+            result = other.analyze(service_xml())
+            self.assertEqual(result["status"], "In Prüfung")
+            self.assertNotIn("booking", result["draft"])
+            self.assertIsNone(result["packet"])
+        graph.files[1] = pdf_with_text(PRINTED.replace("001/01", "002/01"))
+        self.assertEqual(graph.analyze(service_xml())["status"], "In Prüfung")
+
+    @patch("portal_function.member", return_value=True)
+    def test_different_containers_conflicting_period_one_click_rejection_only(self, _member):
+        graph = FixtureInventory()
+        xml = service_xml().replace(b"20260701", b"20250701", 1)
+        result = graph.analyze(xml)
+        draft = result["draft"]
+        self.assertEqual(result["status"], "Dublette prüfen")
+        self.assertIsNone(result["packet"])
+        self.assertEqual([x["code"] for x in draft["issues"]], ["BOOKED_COPY", "PERIOD_CONFLICT"])
+        self.assertEqual(draft["lines"][0]["recurrence"], "Einmalig")
+        self.assertEqual(draft["lines"][0]["start"], "2026-07-01")
+        request = {"draft": draft, "decision": {"expectedVersion": draft["version"], "action": "approve",
+                   "changes": {"invoice": {"number": "99999999"}, "reason": "Verglichen",
+                               "addressed": ["PERIOD_CONFLICT", "INVOICE_REVISION"]}}}
+        with self.assertRaisesRegex(InvalidDecision, "bereits erfasst"):
+            decision_result(request, graph, graph.scope, "example.sharepoint.com")
+        request["decision"].update(action="reject", changes={"reason": "Im Bestand bestätigt."})
+        rejected = decision_result(request, graph, graph.scope, "example.sharepoint.com")
+        self.assertEqual(rejected["status"], "rejected")
+        self.assertIsNone(rejected["packet"])
+        graph.costs.clear()
+        with self.assertRaisesRegex(InvalidDecision, "erneut abgleichen"):
+            decision_result(request, graph, graph.scope, "example.sharepoint.com")
+
+    def test_equal_amount_distinct_invoice_and_unresolved_period(self):
+        graph = FixtureInventory()
+        visible = PRINTED.replace("12345678", "12345679")
+        xml = service_xml().replace(b"12345678", b"12345679")
+        result = graph.analyze(xml, visible)
+        self.assertEqual(result["packet"]["proposal"]["lines"][0]["months"], {"2026-07": 4750})
+        result = graph.analyze(xml.replace(b"20260701", b"20250701", 1), visible)
+        self.assertEqual([i["code"] for i in result["draft"]["issues"]], ["PERIOD_CONFLICT"])
+        self.assertIsNone(result["packet"])
+        result = graph.analyze(xml.replace(b"EDV Service Juli", b"EDV Service Mai"), visible)
+        self.assertIn("SOURCE_CONFLICT", [i["code"] for i in result["draft"]["issues"]])
+        self.assertIsNone(result["packet"])
+
+    @patch("portal_function.member", return_value=True)
+    def test_late_collision_blocks_both_routes_and_retry_except_own_partial_write(self, _member):
+        graph = FixtureInventory()
+        result = graph.analyze(service_xml().replace(b"12345678", b"12345679"), PRINTED.replace("12345678", "12345679"))
+        row = graph.costs["7"]["fields"]
+        row["field_14"] = "12345679"
+        for authority in ("rules", "it"):
+            for resume in (True, False):
+                with self.assertRaisesRegex(InvalidDecision, "inzwischen"):
+                    verify_publication({**result, "authority": authority, "resume": resume},
+                                       graph, graph.scope, "example.sharepoint.com")
+        row["field_14"] = "0012345679"
+        row["field_15"] = {"Url": graph.new}
+        self.assertEqual(verify_publication({**result, "authority": "rules", "resume": True},
+                                           graph, graph.scope, "example.sharepoint.com")["status"], "verified")
 
 
 def config():

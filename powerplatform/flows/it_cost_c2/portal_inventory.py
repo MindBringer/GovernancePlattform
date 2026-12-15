@@ -1,24 +1,27 @@
 """Bound the invoice proposal to a stable, read-only SharePoint inventory."""
 
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
+from decimal import Decimal
 import hashlib
 from io import BytesIO
 import re
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 from xml.etree.ElementTree import ParseError
 
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 
-from graph_read import ReadFailed
-from invoice import norm
-from portal_extract import read_original, structured
-from portal_review import Inventory, InvalidDecision, normalize_number, source_identity
+from graph_read import ReadDenied, ReadFailed
+from invoice import norm, telekom
+from portal_extract import read_original, structured, visible_signature
+from portal_review import Inventory, InvalidDecision, bind, decimal_value, normalize_number, source_identity
 
 INVOICE_FIELDS = ("FileLeafRef", "Title", "VendorName", "InvoiceDate", "OrderDetails", "DueDate", "AmountDue", "_UIVersionString", "ContentType")
-COST_FIELDS = ("Title", "field_2", "field_3", "field_4", "field_11", "field_12", "field_14", "field_15")
+COST_FIELDS = ("Title", "field_2", "field_3", "field_4", "field_7", "field_8", "field_9", "field_10",
+               "field_11", "field_12", "field_13", "field_14", "field_15")
 INVOICE_SUFFIXES = (".pdf", ".xml")
 
 
@@ -108,6 +111,54 @@ def day_from_column(value):
         return ""
 
 
+def number_matches(invoice, costs):
+    number = normalize_number(invoice.get("number"))
+    if not number:
+        return []
+    return [row["fields"] for row in costs.values() if
+            number == normalize_number(row["fields"].get("field_14"))
+            and (not row["fields"].get("field_2") or vendor_match(invoice.get("vendor"), row["fields"]["field_2"]))]
+
+
+def original_link(fields):
+    link = fields.get("field_15")
+    return unquote(link.get("Url") or "") if isinstance(link, dict) else ""
+
+
+def linked_booking(draft, invoices, costs, files):
+    """Require one older, linked source and the complete multiset of posted amounts and service dates."""
+    if not draft.get("printedKey") or draft.get("document") != "invoice":
+        return None
+    invoice = draft["invoice"]
+    rows = number_matches(invoice, costs)
+    if not rows or len(rows) != len(draft["lines"]):
+        return None
+    links = {original_link(row) for row in rows}
+    if len(links) != 1 or "" in links:
+        return None
+    candidates = [i for i, file in files.items() if i < draft["source"]["item"]
+                  and unquote(file.get("webUrl") or "") in links]
+    if len(candidates) != 1:
+        return None
+    item = candidates[0]
+    original = invoices[str(item)]["fields"]
+    if (norm(original.get("VendorName") or "") != norm(invoice["vendor"])
+            or day_from_column(original.get("InvoiceDate")) != invoice["date"]
+            or decimal_value(original.get("AmountDue"), 2) != Decimal(invoice["gross_cents"]) / 100
+            or any(norm(row.get("field_2") or "") != norm(invoice["vendor"])
+                   or day_from_column(row.get("field_13")) != invoice["date"] for row in rows)):
+        return None
+    actual = Counter((day_from_column(row.get("field_11")), day_from_column(row.get("field_12")),
+                      decimal_value(row.get("field_7"), 2), decimal_value(row.get("field_8"), 3),
+                      decimal_value(row.get("field_9"), 2), decimal_value(row.get("field_10"), 2)) for row in rows)
+    expected = Counter((row["start"], row["end"], Decimal(row["net_cents"]) / 100,
+                        decimal_value(row["quantity"], 3), Decimal(row["unit_cents"]) / 100,
+                        decimal_value(row["tax_percent"], 2)) for row in draft["lines"])
+    if actual != expected or any(None in values for values in expected):
+        return None
+    return item
+
+
 @dataclass(frozen=True)
 class Snapshot:
     source: dict
@@ -121,9 +172,7 @@ class Snapshot:
         invoice = current["invoice"]
         number = normalize_number(invoice.get("number"))
         vendor = invoice.get("vendor")
-        possible_number = any(number and number == normalize_number(row["fields"].get("field_14"))
-                              and (not row["fields"].get("field_2") or vendor_match(vendor, row["fields"]["field_2"]))
-                              for row in self.cost_rows.values())
+        possible_number = bool(number_matches(invoice, self.cost_rows))
         if number and not possible_number:
             # Show identity collisions already present in Invoices, even if the workbook row is missing.
             for item_id, row in self.invoice_rows.items():
@@ -153,15 +202,25 @@ class Snapshot:
             if overlap:
                 break
         exact = self.source["sha256"] in self.earlier_originals or current["originalHash"] in self.earlier_originals
-        return Inventory(self.complete, exact, possible_number, overlap)
+        return Inventory(self.complete, exact, possible_number, overlap, self.draft.get("booking"))
 
 
 def collect(graph, scope, item_id):
     scope.validate()
     if type(item_id) is not int or item_id < 1:
         raise ValueError("Invalid file item ID")
-    invoices, _ = graph.list_rows(scope.site_id, scope.invoices_id, INVOICE_FIELDS)
-    costs, _ = graph.list_rows(scope.site_id, scope.costs_id, COST_FIELDS)
+    denied = []
+    try:
+        invoices, _ = graph.list_rows(scope.site_id, scope.invoices_id, INVOICE_FIELDS)
+    except ReadDenied:
+        denied.append("Rechnungsbibliothek")
+    try:
+        costs, _ = graph.list_rows(scope.site_id, scope.costs_id, COST_FIELDS)
+    except ReadDenied:
+        denied.append("Kostenpositionen")
+    if denied:
+        raise InvalidDecision("SharePoint verweigert den Lesezugriff auf " + " und ".join(denied) +
+                              " (HTTP 403). Die Listenrechte der Anwendungsidentität prüfen.")
     drive_id = graph.library_id(scope.site_id, scope.invoices_id)
     drive_rows, cursor = graph.drive_files(drive_id)
 
@@ -187,22 +246,35 @@ def collect(graph, scope, item_id):
         "sha256": digest, "url": file.get("webUrl"),
     }, scope.site_url, scope.library_path)
     draft = read_original(data, source, scope.buyers)
+    candidate = linked_booking(draft, invoices, costs, files)
 
     def ancestor(entry):
         digest, archive = graph.read_file(drive_id, entry, keep_bytes=True)
         try:
-            return {digest, *original_fingerprints(archive)}, True
+            keys = {digest, *original_fingerprints(archive)}
         except (PdfReadError, ParseError, TypeError, KeyError, ValueError, UnicodeError, OSError):
             # Its outer content can still establish an exact duplicate.
-            return {digest}, False
+            return {digest}, False, None
+        booking = None
+        if candidate is not None and get_item_id(entry) == candidate:
+            try:
+                reader = PdfReader(BytesIO(archive), strict=False)
+                printed = telekom([page.extract_text(extraction_mode="layout") or "" for page in reader.pages])
+                if visible_signature(printed) == draft["printedKey"]:
+                    booking = {"url": entry["webUrl"], "number": printed["number"]}
+            except (PdfReadError, ValueError, KeyError, IndexError, TypeError, OSError):
+                pass  # The number match alone still blocks publication.
+        return keys, True, booking
 
     history = [older for older_id, older in files.items() if older_id < item_id
                and older.get("name", "").lower().endswith(INVOICE_SUFFIXES)]
     fingerprints, complete = set(), True
     with ThreadPoolExecutor(max_workers=4) as pool:
-        for ancestors, inspected in pool.map(ancestor, history):
+        for ancestors, inspected, booking in pool.map(ancestor, history):
             complete = complete and inspected
             fingerprints.update(ancestors)
+            if booking:
+                draft = bind({**draft, "booking": booking})
     if graph.drive_files(drive_id, cursor)[0] or version_rows(invoices) != version_rows(
         graph.list_rows(scope.site_id, scope.invoices_id, INVOICE_FIELDS)[0]
     ) or version_rows(costs) != version_rows(graph.list_rows(scope.site_id, scope.costs_id, COST_FIELDS)[0]):

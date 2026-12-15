@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "ruleVersion": "IT-Kosten-1.0",
+  "ruleVersion": "IT-Kosten-1.1",
   "currency": "EUR",
   "lists": {
     "review": {
@@ -91,6 +91,7 @@
     "Eingegangen",
     "In Prüfung",
     "Freigabebereit",
+    "Dublette prüfen",
     "Dublette",
     "Kein Rechnungsbeleg",
     "Technischer Fehler"

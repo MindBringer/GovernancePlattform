@@ -9,8 +9,9 @@ import azure.functions as func
 from azure.identity import ManagedIdentityCredential
 
 from entra_membership import is_group_member, object_id
-from graph_read import GraphRead, ReadFailed
-from portal_inventory import INVOICE_FIELDS, Scope, collect, get_item_id
+from graph_read import GraphRead, ReadDenied, ReadFailed
+from portal_inventory import (COST_FIELDS, INVOICE_FIELDS, Scope, collect, day_from_column, get_item_id,
+                              number_matches, original_link)
 from portal_extract import read_original
 from portal_review import InvalidDecision, apply_decision, assess, bind, fingerprint, publication_packet, validate
 
@@ -60,6 +61,8 @@ def decision_result(payload, graph, scope, host):
     if not isinstance(request, dict) or not member(actor, host):
         raise InvalidDecision("Nur Mitglieder der IT-Gruppe dürfen Rechnungen bearbeiten und freigeben.")
     snapshot = collect(graph, scope, saved["source"]["item"])
+    if saved.get("booking") and saved["booking"] != snapshot.draft.get("booking") and request.get("action") != "retry":
+        raise InvalidDecision("Der frühere Beleg oder seine Kostenpositionen haben sich geändert. Bitte erneut abgleichen.")
     edited = {"invoice": dict(saved["invoice"]), "lines": saved["lines"], "originalHash": saved["originalHash"]}
     changes = request.get("changes") or {}
     if isinstance(changes, dict) and isinstance(changes.get("invoice"), dict):
@@ -105,6 +108,9 @@ def recover_intake(payload, graph, scope):
     if source and (int(source.get("item") or 0) != item or source.get("sha256") != snapshot.source["sha256"]):
         raise InvalidDecision("Der frühere Vorschlag gehört nicht zur aktuellen Originaldatei.")
     older = legacy.get("proposal")
+    if snapshot.draft.get("booking"):
+        # A legacy edit cannot replace the original evidence of an already posted invoice.
+        return intake_result(snapshot, scope.buyers)
     if existing:
         saved = checked_draft(existing)
         if saved["manual"]:
@@ -134,7 +140,7 @@ def verify_publication(payload, graph, scope, host):
     if not isinstance(packet, dict):
         raise InvalidDecision("Der geprüfte Veröffentlichungsvorschlag fehlt.")
     problems, proposal = validate(draft["invoice"], draft["lines"])
-    if problems or draft.get("issues") or draft.get("document") != "invoice":
+    if problems or draft.get("issues") or draft.get("booking") or draft.get("document") != "invoice":
         raise InvalidDecision("Der Beleg benötigt eine weitere Prüfung.")
     if packet != publication_packet(draft, proposal):
         raise InvalidDecision("Vorschlag und Freigabe stimmen nicht überein.")
@@ -170,6 +176,12 @@ def verify_publication(payload, graph, scope, host):
                 raise InvalidDecision("Der Bestandsabgleich verlangt jetzt eine IT-Prüfung.")
     if graph.drive_files(drive, cursor)[0] or digest != wanted["sha256"]:
         raise InvalidDecision("Das Original hat sich geändert. Bitte erneut prüfen.")
+    # A second approval can finish between intake and publication, also under a zero-padded number.
+    costs, _ = graph.list_rows(scope.site_id, scope.costs_id, COST_FIELDS)
+    for row in number_matches(proposal, costs):
+        if not (payload.get("resume") is True and row.get("field_14") == proposal["number"]
+                and original_link(row) == unquote(wanted["url"])):
+            raise InvalidDecision("Die Rechnung ist inzwischen in den Kostenpositionen erfasst. Bestand prüfen.")
     invoice_rows, _ = graph.list_rows(scope.site_id, scope.invoices_id, INVOICE_FIELDS)
     if str(wanted["item"]) not in invoice_rows:
         raise InvalidDecision("Der Bibliothekseintrag fehlt.")
@@ -177,9 +189,9 @@ def verify_publication(payload, graph, scope, host):
     if observed.get("_UIVersionString") != wanted["version"]:
         metadata_matches = (("Rechnungsnummer: " + proposal["number"]) in (observed.get("OrderDetails") or "") and
                             observed.get("VendorName") == proposal["vendor"] and
-                            (observed.get("InvoiceDate") or "")[:10] == proposal["date"]
+                            day_from_column(observed.get("InvoiceDate")) == proposal["date"]
                             and observed.get("AmountDue") == proposal["gross_cents"] / 100
-                            and (not proposal.get("due") or (observed.get("DueDate") or "")[:10] == proposal["due"]))
+                            and (not proposal.get("due") or day_from_column(observed.get("DueDate")) == proposal.get("due")))
         if not (payload.get("resume") is True and metadata_matches):
             raise InvalidDecision("Die Rechnungsdatei hat eine neuere Version. Bitte erneut prüfen.")
     return {"status": "verified", "name": candidates[0]["name"], "version": observed.get("_UIVersionString"),
@@ -218,6 +230,8 @@ def invoice_portal(request: func.HttpRequest):
     except (ValueError, KeyError, TypeError, AttributeError) as error:
         logging.warning("Invalid invoice portal request: %s", type(error).__name__)
         return response({"status": "invalid", "reason": "Der Vorgang ist nicht vollständig konfiguriert."}, 400)
+    except ReadDenied:
+        return response({"status": "correction", "reason": "Microsoft Graph verweigert den Zugriff (HTTP 403). Die zugewiesenen Leserechte prüfen."})
     except ReadFailed:
         return response({"status": "retry", "reason": "Der Bestand kann derzeit nicht sicher gelesen werden."}, 503)
     except Exception as error:

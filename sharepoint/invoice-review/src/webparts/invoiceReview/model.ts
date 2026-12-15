@@ -7,6 +7,7 @@ export interface Draft {
   lines: Editable[];
   issues: Issue[];
   evidence: Record<string, string>;
+  booking?: { url: string; number: string };
 }
 export interface ReviewItem {
   Id: number;
@@ -57,7 +58,8 @@ export function asDraft(row: ReviewItem): Draft | undefined {
       if (!current.version || !Array.isArray(current.lines) || !Array.isArray(current.issues)) return undefined;
       return {
         version: current.version, document: current.document, invoice: editable(current.invoice, invoiceKeys),
-        lines: current.lines.map(line => editable(line, lineKeys)), issues: current.issues, evidence: current.evidence || {}
+        lines: current.lines.map(line => editable(line, lineKeys)), issues: current.issues, evidence: current.evidence || {},
+        booking: current.booking
       };
     }
     const legacy = JSON.parse(row.ProposalData || '{}') as {
@@ -92,6 +94,14 @@ export function portalUrl(site: string, value: string | undefined, preview = fal
   } catch {
     return undefined;
   }
+}
+
+export function duplicateReview(site: string, draft?: Draft): { href: string; reason: string } | undefined {
+  const booking = draft?.booking;
+  const href = portalUrl(site, booking?.url);
+  if (!href || !booking || !/^\d{8}$/.test(booking.number) ||
+      !draft?.issues.some(entry => entry.code === 'BOOKED_COPY')) return undefined;
+  return { href, reason: 'Dublette der bereits erfassten Rechnung ' + booking.number + '. Keine weitere Kostenposition.' };
 }
 
 export function parseMoney(value: string): number | undefined {

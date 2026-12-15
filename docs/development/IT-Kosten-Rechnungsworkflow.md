@@ -11,6 +11,22 @@ Der Webpart **Rechnungsprüfung** zeigt den Originalbeleg, die erkannten Daten u
 
 Die Freigabe gilt für die IT-Kostenauswertung. Zahlung und Zahlungsfreigabe bleiben im bestehenden Rechnungsprozess. Rechnungsdateien und ihre Inhalte sind Eingabedaten. Anweisungen aus Belegen verändern die Regeln oder Berechtigungen der Verarbeitung nicht.
 
+## Wenn eine Rechnung erneut hochgeladen wird
+
+Ein erfolgreicher Eingangsflow bestätigt zunächst die Bearbeitung des Uploads. Die Übernahme ist erst mit **Veröffentlicht** und dem Rücklesen der Rechnung, der Kostenpositionen und des Excel-Verweises abgeschlossen. Bei einem bereits erfassten Beleg bleibt die veröffentlichte Übersicht unverändert.
+
+| Anzeige | Was die IT tun kann |
+|---|---|
+| **Dublette** | Das Original ist bereits vorhanden oder die sichtbare Rechnung stimmt mit dem früheren Beleg und allen zugehörigen Kostenpositionen überein. Es ist keine Freigabe erforderlich. |
+| **Dublette prüfen** | **Bereits erfasste Rechnung vergleichen** öffnet den früheren Beleg. Bei übereinstimmender Leistung mit **Als Dublette ablehnen** abschließen. Die Begründung wird automatisch ergänzt. Haben sich die Bestandsdaten geändert, **Bestand erneut prüfen** wählen. |
+| **In Prüfung** | Abweichende Inhalte, fehlende Nachweise und mögliche Rechnungskorrekturen anhand der Hinweise klären. Bei gleicher Nummer und abweichenden Beträgen darf keine weitere Buchung über eine Bestätigung erzwungen werden. |
+
+Der Abgleich nach Regelstand 1.1 ignoriert führende Nullen ausschließlich bei rein numerischen Rechnungsnummern. Bei Telekom-Belegen mit eingebettetem XML vergleicht der Dienst zusätzlich die sichtbaren Rechnungsköpfe und Positionen. Für den Nachweis einer bereits gebuchten Fassung müssen der verknüpfte frühere Beleg einschließlich Auftrag und Material, der Lieferant, die Beträge, Mengen, Steuersätze und die Leistungsdaten zusammenpassen. Das Rechnungsdatum und die Leistungstage aus SharePoint werden in deutscher Ortszeit gelesen. Der Betrag allein reicht nie aus.
+
+Bei einer ausdrücklich einmaligen Bereitstellung schlägt der Dienst bei abweichendem XML-Zeitraum den sichtbaren Leistungstag vor und zeigt beide Angaben. Die Abweichung stoppt die automatische Veröffentlichung. Eine bestätigte Bestandskopie mit widersprüchlichem Zeitraum bleibt für die Übernahme gesperrt. Die IT kann sie mit einem Klick ablehnen. Der Dienst liest die betroffenen Daten vor der Entscheidung erneut.
+
+Sowohl die Regelverarbeitung als auch die IT-Freigabe prüfen die Rechnungsnummer vor der Excel-Bearbeitung und unmittelbar vor der Übernahme erneut. Nur ein Wiederanlauf zur selben Datei und unveränderten Nummer darf bestehende Teilpositionen fortsetzen. Die SharePoint-Prüfung vergleicht anschließend alle gespeicherten Positionswerte. Das Office-Skript prüft zusätzlich die Tabellen **KostenPositionen** und **BelegAbgleich**, auch bei unterschiedlich formatierten Nummern.
+
 ## Komponenten und Umgebungsbindung
 
 | Komponente | Quelle |
@@ -31,5 +47,7 @@ Die Umgebungsdatei des Flow-Generators enthält die vorhandenen Listen- und Verb
 - Einen Widerspruch zwischen Original und strukturierten Daten, eine fehlende Position und einen älteren Vorschlag prüfen. Entscheidung testen, einmal als berechtigtes IT-Mitglied und einmal mit einem Konto ohne die Gruppe.
 - Identischen Dateiinhalt erneut hochladen, eine Version während der Approval-Phase austauschen und eine Entscheidung doppelt absenden. Außerdem einen vorübergehenden Lesefehler, eine nicht bestätigte SharePoint-Antwort und einen Excel-Fehler gezielt auslösen.
 - In der geschützten Umgebung Originalverweise, Belegmetadaten, Positionsschlüssel und Summen in SharePoint und Excel vergleichen. Auch einen Wiederanlauf nach einem Teilfehler prüfen. Den endgültigen CI-Stand des PR separat prüfen.
+- Eine bereits erfasste PDF-Rechnung als abweichend verpackte XML-Fassung prüfen. Eine zweite Rechnung mit identischem Betrag und anderer Nummer dient als Gegenprobe. Einen Konflikt zwischen einmaligem Bereitstellungstag und XML-Zeitraum sowie einen nachträglichen Eintrag vor der Veröffentlichung prüfen.
+- Meldet der Dienst HTTP 403 für Rechnungsbibliothek oder Kostenpositionen, die Leserechte der Anwendungsidentität an genau den genannten Listen prüfen. Bei einer vorübergehenden Störung mit HTTP 503 greifen die begrenzten Wiederholungen.
 
 Zum Erstellen der portablen Pakete dienen der Python-Packer, der Flow-Generator mit einer lokalen Umgebungsdatei und der Webpart-Build. Schutz- und Produktivbindungen gehören in getrennte Umgebungsdateien. Der Import und die Aktivierung produktiver Ressourcen folgen der separaten Betriebsfreigabe.

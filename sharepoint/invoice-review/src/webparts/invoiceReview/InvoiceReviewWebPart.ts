@@ -1,6 +1,6 @@
 import { BaseClientSideWebPart } from '@microsoft/sp-webpart-base';
 import { IPropertyPaneConfiguration, PropertyPaneTextField } from '@microsoft/sp-property-pane';
-import { asDraft, Decision, Draft, Editable, Issue, parseMoney, portalUrl, retryVersion, ReviewItem } from './model';
+import { asDraft, Decision, Draft, duplicateReview, Editable, Issue, parseMoney, portalUrl, retryVersion, ReviewItem } from './model';
 import { ReviewClient } from './reviewClient';
 import choices from './costChoices.json';
 import styles from './InvoiceReviewWebPart.module.scss';
@@ -183,14 +183,30 @@ export default class InvoiceReviewWebPart extends BaseClientSideWebPart<Properti
     const { item, draft } = this.view;
     const state = item.ReleaseStatus || item.IntakeStatus || item.ReviewState || 'Eingegangen';
     const resolved = ['Veröffentlicht', 'Abgelehnt', 'Dublette', 'Kein Rechnungsbeleg', 'Vorgemerkt', 'Wird übernommen'].indexOf(state) >= 0;
-    const disabled = !this.canDecide || this.busy || resolved;
+    const site = this.context.pageContext.web.absoluteUrl;
+    const prior = duplicateReview(site, draft);
+    const disabled = !this.canDecide || this.busy || resolved || !!draft?.booking;
     this.details.append(element('h3', draft?.invoice.number?.toString() || item.Title), element('p', state, styles.status));
     const resolution = item.Resolution || item.ReviewPublicationResult || item.ReviewReason;
     if (resolution) this.details.append(element('p', resolution));
+    if (prior) {
+      const link = element('a', 'Bereits erfasste Rechnung vergleichen');
+      link.href = prior.href;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      const actions = element('div', undefined, styles.actions);
+      actions.append(link);
+      if (this.canDecide && !this.busy && !resolved && state === 'Dublette prüfen') {
+        actions.append(button('Als Dublette ablehnen', () => {
+          if (this.view) this.view.note = prior.reason;
+          this.watchTask(this.submit('reject'));
+        }, true), button('Bestand erneut prüfen', () => { this.watchTask(this.submit('retry')); }));
+      }
+      this.details.append(actions);
+    }
     const split = element('div', undefined, styles.split);
     const preview = element('section', undefined, styles.preview);
     preview.append(element('h4','Originalbeleg'));
-    const site = this.context.pageContext.web.absoluteUrl;
     const previewHref = portalUrl(site, item.ReviewSourcePreview, true);
     const documentHref = portalUrl(site, item.SourceInvoice?.Url);
     const href = previewHref || (documentHref && documentHref.toLowerCase().endsWith('.pdf') ? documentHref : undefined);
@@ -239,8 +255,8 @@ export default class InvoiceReviewWebPart extends BaseClientSideWebPart<Properti
       if (this.view) this.view.changed = true;
       this.draw();
     }));
-    const messages = draft.issues.filter(entry => !entry.field || entry.field === 'invoice' || entry.field === 'lines' ||
-      confirmCodes.has(entry.code));
+    const messages = draft.issues.filter(entry => (entry.message !== resolution || confirmCodes.has(entry.code)) &&
+      (!entry.field || entry.field === 'invoice' || entry.field === 'lines' || confirmCodes.has(entry.code)));
     if (messages.length) {
       const list = element('ul', undefined, styles.messages);
       messages.forEach(entry => {

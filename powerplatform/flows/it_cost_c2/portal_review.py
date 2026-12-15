@@ -24,7 +24,7 @@ COMPONENTS = frozenset(CONTRACT["components"])
 CATEGORIES = frozenset(C2["manualAssignment"]["categories"])
 RECURRENCES = frozenset((*C2["manualAssignment"]["repeat"], "Variabel", "Wiederkehrend"))
 RESOLVABLE = frozenset(("PERIOD_CONFLICT", "POSSIBLE_OVERLAP", "DOCUMENT_TYPE", "LOW_CONFIDENCE",
-                        "SOURCE_CONFLICT", "INVOICE_REVISION", "INVENTORY"))
+                        "SOURCE_CONFLICT", "INVENTORY"))
 HEX = re.compile(r"[0-9a-f]{64}")
 
 
@@ -45,7 +45,7 @@ def issue(path, code, message):
 
 
 def normalize_number(value):
-    text = norm(value or "")
+    text = norm(str(value) if value is not None else "")
     return text.lstrip("0") or "0" if text.isdecimal() else text
 
 
@@ -191,6 +191,7 @@ class Inventory:
     exact_original: bool = False
     possible_existing: bool = False
     possible_overlap: bool = False
+    booking: dict | None = None
 
 
 def bind(draft):
@@ -205,6 +206,15 @@ def assess(draft, inventory, allowed_buyers):
         return "Kein Rechnungsbeleg", [issue("", "PAYMENT_REQUEST", "Für die Kostenübersicht wird die Händlerrechnung benötigt.")], None
     if inventory.exact_original:
         return "Dublette", [issue("", "SAME_ORIGINAL", "Dieses Original ist bereits vorhanden.")], None
+
+    if inventory.booking:
+        message = (f"Rechnung {inventory.booking['number']} ist bereits erfasst. "
+                   "Die sichtbaren Positionen stimmen mit dem früheren Beleg und den gebuchten Beträgen und "
+                   "Leistungsdaten überein. Es werden keine weiteren Kosten übernommen.")
+        reasons = [issue("", "BOOKED_COPY", message), *draft.get("sourceIssues", [])]
+        if not inventory.complete:
+            reasons.append(issue("", "INVENTORY", "Der übrige Bestand konnte nicht vollständig geprüft werden."))
+        return "Dublette prüfen" if len(reasons) > 1 else "Dublette", reasons, None
 
     invoice = draft["invoice"]
     issues, proposal = validate(invoice, draft["lines"])
@@ -257,6 +267,8 @@ def apply_decision(saved, request, *, actor_is_member, inventory, observed_sourc
         if not reason:
             raise InvalidDecision("Bitte die Ablehnung begründen.")
         return "rejected", saved, None
+    if inventory.booking or saved.get("booking"):
+        raise InvalidDecision("Die Rechnung ist bereits erfasst. Den vorhandenen Beleg prüfen und die Dublette ablehnen.")
     edited = deepcopy(saved)
     edited["manual"] = True
     header = changes.get("invoice", {})

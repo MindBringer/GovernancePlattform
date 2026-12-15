@@ -1,9 +1,25 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { asDraft, makeDecision, parseMoney, portalUrl, retryVersion } from '../lib/webparts/invoiceReview/model.js';
+import { asDraft, duplicateReview, makeDecision, parseMoney, portalUrl, retryVersion } from '../lib/webparts/invoiceReview/model.js';
 
 const site = 'https://example.sharepoint.com/sites/Acceptance';
 const version = 'a'.repeat(64);
+
+test('a confirmed booking links to a same-site invoice and needs just a rejection reason', async () => {
+  const url = site + '/Invoices/archived.pdf';
+  const draft = asDraft({ Id: 2, Title: 'Invoice', InvoiceDraft: JSON.stringify({
+    version, document: 'invoice', invoice: { number: '0012345678' }, lines: [],
+    issues: [{ code: 'BOOKED_COPY', field: '', message: 'Im Bestand' }], booking: { number: '12345678', url }
+  }) });
+  const prior = duplicateReview(site, draft);
+  assert.equal(prior.href, url);
+  const decision = await makeDecision(2, version, 'reject', { reason: prior.reason });
+  assert.equal(decision.Decision, 'reject');
+  assert.deepEqual(JSON.parse(decision.Changes), { reason: prior.reason });
+  assert.match(prior.reason, /12345678/);
+  assert.equal(duplicateReview(site, { ...draft, issues: [] }), undefined);
+  assert.equal(duplicateReview(site, { ...draft, booking: { number: '12345678', url: 'https://other.invalid/i.pdf' } }), undefined);
+});
 
 test('one click builds a bound, replayable request without accepting an actor', async () => {
   const submitted = await makeDecision(16, version, 'approve', {});
