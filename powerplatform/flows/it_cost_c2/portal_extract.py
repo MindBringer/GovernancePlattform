@@ -4,6 +4,7 @@ from datetime import date
 from decimal import Decimal, DecimalException
 from hashlib import sha256
 from io import BytesIO
+from itertools import chain
 import re
 from xml.etree import ElementTree as ET
 
@@ -66,6 +67,18 @@ def day(value):
         return None
 
 
+def party_name(root, party_path, *name_paths):
+    """Require one party and one full name in the most specific available field."""
+    parties = root.findall(party_path)
+    if len(parties) != 1:
+        return None
+    for path in name_paths:
+        fields = parties[0].findall(path)
+        if fields:
+            return fields[0].text if len(fields) == 1 and len(fields[0]) == 0 else None
+    return None
+
+
 def cii(root):
     transaction = root.find("./{*}SupplyChainTradeTransaction")
     if transaction is None:
@@ -75,7 +88,8 @@ def cii(root):
     totals = "./{*}SpecifiedTradeSettlementHeaderMonetarySummation/"
     invoice = {
         "vendor": text(agreement, "./{*}SellerTradeParty/{*}Name"),
-        "buyer": text(agreement, "./{*}BuyerTradeParty/{*}Name"),
+        "buyer": party_name(root, "./{*}SupplyChainTradeTransaction/{*}ApplicableHeaderTradeAgreement/{*}BuyerTradeParty",
+                            "./{*}Name"),
         "number": text(root, "./{*}ExchangedDocument/{*}ID"),
         "date": day(text(root, "./{*}ExchangedDocument/{*}IssueDateTime/{*}DateTimeString")),
         "due": day(text(settlement, "./{*}SpecifiedTradePaymentTerms/{*}DueDateDateTime/{*}DateTimeString")),
@@ -113,10 +127,9 @@ def cii(root):
 
 def ubl(root):
     def party(kind):
-        prefix = f"./{{*}}Accounting{kind}Party/{{*}}Party/"
-        return text(root, prefix + "{*}PartyLegalEntity/{*}RegistrationName") or text(
-            root, prefix + "{*}PartyName/{*}Name"
-        )
+        return party_name(root, f"./{{*}}Accounting{kind}Party/{{*}}Party",
+                          "./{*}PartyLegalEntity/{*}RegistrationName", "./{*}PartyName/{*}Name")
+
     totals = "./{*}LegalMonetaryTotal/"
     currency = text(root, "./{*}DocumentCurrencyCode")
     tax = next((element.text for element in root.findall("./{*}TaxTotal/{*}TaxAmount")
@@ -222,11 +235,42 @@ def month_range(year, month):
     return date(year, month, 1).isoformat(), date(year, month, monthrange(year, month)[1]).isoformat()
 
 
-def visible_header(page_text, buyers):
+BILLING_LABEL = re.compile(r"^(?:Rechnungsadresse|Rechnungsanschrift|Rechnungsempfänger)\b\s*:?\s*(.*)$", re.I)
+
+
+def printed_buyer(pages, buyers):
+    """Distinguish no billing label from ambiguous/conflicting printed evidence."""
+    names = {}
+    for page in pages:
+        lines = [line.strip() for line in page.splitlines() if line.strip()]
+        for index, line in enumerate(lines):
+            label = BILLING_LABEL.fullmatch(line)
+            if not label:
+                continue
+            name = label[1]
+            if not name:
+                index += 1
+                if index >= len(lines):
+                    return True, None
+                name = lines[index]
+            if re.match(r"(?:Lieferadresse|Lieferanschrift|Versandadresse|Rechnungs\w+)\b", name, re.I):
+                return True, None
+            if index + 1 < len(lines) and re.match(r"(?:[&+]|\b(?:und|Co\.?|KG|KGaA|OHG)\b)", lines[index + 1], re.I):
+                return True, None
+            names[norm(name)] = name
+    if not names:
+        return False, None
+    if len(names) != 1:
+        return True, None
+    key, name = next(iter(names.items()))
+    return True, next((buyer for buyer in buyers if norm(buyer) == key), name)
+
+
+def visible_header(page_text, buyer):
     inv_no = capture(r"Rechnungsnummer\s*:?\s*([A-Z0-9][A-Z0-9./-]{3,})", page_text)
     inv_day = capture(r"(?:Rechnungsdatum|Datum)\s*:?\s*(\d{2}\.\d{2}\.\d{4}|\d{1,2}\. [A-Za-zä]+ \d{4})", page_text)
     header = {
-        "buyer": next((name for name in buyers if norm(name) in norm(page_text)), None),
+        "buyer": buyer,
         "number": inv_no, "date": day(inv_day), "currency": CURRENCY if "€" in page_text or "EUR" in page_text else None,
         "due": day(capture(r"Fällig(?:keitsdatum| am)\s*:?\s*(\d\d\.\d\d\.\d{4})", page_text)),
     }
@@ -362,12 +406,18 @@ def read_original(payload, source, allowed_buyers):
         if payload.startswith(b"%PDF-"):
             documents, pdfs, contents = pdf_evidence(payload)
             visible = "\n".join(pdfs[source["sha256"]])
-            found = visible_header(visible, allowed_buyers)
+            # An XML invoice may be attached to a PDF inside the uploaded cover document.
+            pages = chain.from_iterable(pdfs.values()) if documents else pdfs[source["sha256"]]
+            labelled, recipient = printed_buyer(pages, allowed_buyers)
+            found = visible_header(visible, recipient)
             if re.search(r"Zahlungsaufforderung", visible, re.I) and re.search(r"keine Rechnung", visible, re.I) and not documents:
                 document = "payment_request"
             elif len(documents) == 1:
                 original_hash, (found, rows, document) = next(iter(documents.items()))
                 method, reference = "structured", "Eingebettetes Rechnungs-XML"
+                if labelled and (not recipient or norm(recipient) != norm(found.get("buyer") or "")):
+                    source_issues.append(issue("invoice.buyer", "SOURCE_CONFLICT",
+                        "Rechnungsempfänger in PDF und XML nicht eindeutig übereinstimmend. Bitte am Original prüfen."))
                 observed_period = date_range(visible)
                 if "telekom deutschland gmbh" in norm(visible) or norm(found.get("vendor") or "") == "telekom deutschland gmbh":
                     printed_key, conflicts, period_evidence = compare_telekom(pdfs[source["sha256"]], found, rows)
@@ -378,9 +428,11 @@ def read_original(payload, source, allowed_buyers):
             elif len(documents) <= 1 and len(pdfs) <= 2:
                 original_hash = next((h for h in pdfs if h != source["sha256"]), source["sha256"])
                 original_text = "\n".join(pdfs[original_hash])
+                if original_hash != source["sha256"]:
+                    _, recipient = printed_buyer(pdfs[original_hash], allowed_buyers)
                 reference = "Eingebettetes Original-PDF" if original_hash != source["sha256"] else "PDF"
                 found, rows, method = visible_vendor_pdf(contents[original_hash], original_text,
-                                                          visible_header(original_text, allowed_buyers))
+                                                          visible_header(original_text, recipient))
                 document = "invoice" if found.get("number") and re.search(r"\bRechnung", original_text, re.I) else "unknown"
             else:
                 source_issues.append(issue("invoice", "DOCUMENT_BOUNDARY", "Die Datei enthält mehrere mögliche Originale. Originale je Rechnung getrennt bereitstellen."))
