@@ -11,6 +11,12 @@ Der Webpart **Rechnungsprüfung** zeigt den Originalbeleg, die erkannten Daten u
 
 Die Freigabe gilt für die IT-Kostenauswertung. Zahlung und Zahlungsfreigabe bleiben im bestehenden Rechnungsprozess. Rechnungsdateien und ihre Inhalte sind Eingabedaten. Anweisungen aus Belegen verändern die Regeln oder Berechtigungen der Verarbeitung nicht.
 
+## Rechnungsempfänger
+
+Für die automatische Übernahme muss der vollständige Empfängername in der konfigurierten Liste stehen. Groß- und Kleinschreibung und unterschiedliche Abstände werden beim Vergleich vereinheitlicht. Ein abweichender Rechtsformzusatz führt zur IT-Prüfung.
+
+Bei Rechnungs-XML zählt der dort ausgewiesene Käufer. Widerspricht ihm eine ausdrücklich bezeichnete Rechnungsadresse im PDF, zeigt die Prüfung den Konflikt am Feld **Rechnungsempfänger**. Bei PDF-Dateien ohne eigenes Lieferantenlayout wertet der Dienst die Zeile **Rechnungsadresse**, **Rechnungsanschrift** oder **Rechnungsempfänger** mit dem Namen in derselben oder der direkt folgenden Zeile aus. Eine bloße Nennung im Fließtext oder in der Lieferadresse reicht für die automatische Übernahme nicht aus. Fehlt die eindeutige Zuordnung, prüft die IT den Namen am Original und ergänzt oder korrigiert ihn im Formular.
+
 ## Freigabe und Fehlerbehebung
 
 1. **In Prüfung** öffnen und das Original neben den Vorschlagsdaten vergleichen. Für eine unveränderte Rechnung genügt **Freigeben**. Einen abweichenden Betrag oder Leistungszeitraum direkt am Feld korrigieren und **Speichern und freigeben** wählen. Eine Differenz zwischen Netto, Steuer und Brutto hält die Übernahme an. Die konkrete Abweichung steht auch am betroffenen Feld.

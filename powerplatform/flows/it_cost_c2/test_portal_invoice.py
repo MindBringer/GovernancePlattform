@@ -79,6 +79,52 @@ def approved_example():
 
 
 class PortalReviewTest(unittest.TestCase):
+    def test_only_the_billing_field_can_authorize_an_unstructured_pdf(self):
+        for address, expected in (
+            ("Rechnungsadresse: Beispiel GmbH", True),
+            ("Rechnungsempfänger\nBEISPIEL   GmbH\nLieferadresse: Andere GmbH", True),
+            ("Rechnungsanschrift: Beispiel GmbH\nRechnungsadresse: Beispiel GmbH", True),
+            ("Rechnungsadresse: Andere GmbH\nLieferadresse: Beispiel GmbH", False),
+            ("Rechnungsadresse: Beispiel GmbH & Co. KG", False),
+            ("Rechnungsadresse: Beispiel GmbH\n& Co. KG", False),
+            ("Lieferadresse: Beispiel GmbH", False),
+            ("Beispiel GmbH", False),
+            ("Rechnungsadresse: Beispiel GmbH\nRechnungsempfänger: Andere GmbH", False),
+            ("Rechnungsadresse:\nLieferadresse: Beispiel GmbH", False),
+        ):
+            with self.subTest(address=address):
+                payload = pdf_with_text(
+                    "wendmax.de\nRechnung\n" + address + "\nRechnungsnummer 260010\nDatum 01.12.2026\n"
+                    "Dezember 2026\nFunk-Internetzugang 19 %\nNettobetrag 100,00 EUR\n"
+                    "Mehrwertsteuer 19,00 EUR\nGesamtpreis 119,00 EUR"
+                )
+                draft = read_original(payload, source(payload), BUYERS)
+                status, messages, proposal = assess(draft, Inventory(True), BUYERS)
+                self.assertEqual(len(draft["lines"]), 1)
+                self.assertEqual(status, "Freigabebereit" if expected else "In Prüfung")
+                self.assertEqual(proposal is not None, expected)
+                if expected:
+                    self.assertEqual(draft["invoice"]["buyer"], BUYERS[0])
+                else:
+                    self.assertIn("ACCOUNT", {problem["code"] for problem in messages})
+
+    def test_embedded_xml_cannot_overrule_a_conflicting_printed_recipient(self):
+        for printed, expected in (
+            ("Lieferadresse: Andere GmbH", True),
+            ("Rechnungsadresse: Beispiel GmbH", True),
+            ("Rechnungsadresse: Andere GmbH", False),
+            ("Rechnungsadresse: Beispiel GmbH\nRechnungsempfänger: Andere GmbH", False),
+        ):
+            with self.subTest(printed=printed):
+                payload = pdf_with_text("Rechnung\n" + printed, (("invoice.xml", CII),))
+                draft = read_original(payload, source(payload), BUYERS)
+                status, messages, proposal = assess(draft, Inventory(True), BUYERS)
+                self.assertEqual(status, "Freigabebereit" if expected else "In Prüfung")
+                self.assertEqual(proposal is not None, expected)
+                if not expected:
+                    self.assertIn(("invoice.buyer", "SOURCE_CONFLICT"),
+                                  {(problem["field"], problem["code"]) for problem in messages})
+
     def test_embedded_original_once_and_cent_exact_automatic_release(self):
         draft, status, proposal = approved_example()
         self.assertEqual(status,"Freigabebereit")
