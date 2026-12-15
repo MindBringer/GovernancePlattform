@@ -1,0 +1,62 @@
+{
+  "schemaVersion": 1,
+  "ruleVersion": "C2-0.1",
+  "environment": "DEV",
+  "provision": false,
+  "limits": {"pdfBytes": 33554432, "pdfPages": 100},
+  "manualAssignment": {
+    "categories": ["Backup und Archivierung", "Cloud und Hosting", "Dienstleistung", "Hardware", "IT-Sicherheit", "Internet und Telefonie", "Lizenzkosten", "Verbrauch und Versand", "Wartung"],
+    "repeat": ["Einmalig", "Halbjährlich", "Jährlich", "Mengenabhängig", "Monatlich", "Quartalsweise"],
+    "reviewAndApprovalGroup": "IT",
+    "distinctApprover": false,
+    "sharePointForm": {
+      "positionList": "ITKostenErfasstePositionen",
+      "approvalList": "ITKostenManuelleFreigaben",
+      "positionPage": "IT-Kosten-Erfassung.aspx",
+      "approvalPage": "IT-Kosten-Freigabe.aspx",
+      "originalChooserView": "Originale zur Erfassung",
+      "positionFields": ["ReviewCaseId", "LineNumber", "Title", "Quantity", "UnitNet", "NetAmount", "TaxRate", "ServiceFrom", "ServiceTo", "CostCategory", "Recurrence"],
+      "invoiceFields": ["ReviewCaseId", "InvoiceVendor", "InvoiceNumber", "InvoiceDate", "DueDate", "InvoiceNet", "InvoiceTax", "InvoiceGross", "ExpectedLines", "SelectedLines", "ConfirmApproval"],
+      "binding": ["source item, version and hash", "authentic submission author", "immutable selected position IDs", "canonical proposal hash"],
+      "maxPositions": 100
+    }
+  },
+  "release": {
+    "reviewList": "Rechnungsprüfung",
+    "sitePage": "IT-Kosten",
+    "currentPointer": "Aktueller Stand",
+    "reviewPrefill": {
+      "source": "Fields projected from the invoice proposal bound to the original item, version and SHA-256",
+      "headerFields": ["ReviewVendor", "ReviewNumber", "ReviewInvoiceDate", "ReviewDueDate", "ReviewNet", "ReviewTax", "ReviewGross"],
+      "evidenceFields": ["SourceInvoice", "ReviewSourcePreview", "ReviewLines", "ReviewComparisonPage"],
+      "internalFormFields": ["ImportKey", "ProposalData"],
+      "approvalCondition": "Complete proposal with no unresolved review reason",
+      "partialProposal": "Show recognized values and leave an unresolved case without a releasable proposal version"
+    },
+    "approval": {
+      "authority": "Dedicated SharePoint approval list with unique permissions",
+      "permissionGroup": "Configured Entra security group for IT reviews",
+      "memberPermissions": ["read approval records", "create approval records"],
+      "binding": ["case ID", "approved proposal version"],
+      "actorSource": "SharePoint system author and creation date",
+      "recheck": ["approval-list role assignments", "actor membership in the configured Entra security group", "source content hash", "approved proposal version immediately before publication"]
+    },
+    "workbookPublication": {
+      "artifact": "Immutable verified workbook per release",
+      "commit": "Conditional update of the active SharePoint list item with its current HTTP ETag",
+      "costPeriods": "Append missing month, quarter and year rows for the approved service periods and verify the reconciled totals",
+      "readback": ["release identifier", "artifact reference", "validation manifest"]
+    },
+    "publishedAssets": ["approved positions", "invoices", "validated workbook"],
+    "activation": ["verified isolated storage", "verified IT group authorization", "native end-to-end and failure test"],
+    "workbookBytes": 33554432
+  },
+  "entities": {
+    "Source": {"key": ["site", "library", "item", "version"], "version": "Opaque ETag", "provenance": ["url", "sha256"]},
+    "ImportJob": {"states": ["awaiting_approval", "needs_review", "duplicate", "revision_review", "published"], "approvalBinding": ["sha256", "proposalHash", "ruleVersion"]},
+    "Invoice": {"identity": ["vendor", "buyer", "number", "type", "currency"], "mutationCheck": ["date", "due", "totals", "orderedSourceLines"]},
+    "CostPosition": {"key": ["invoiceIdentity", "sourceOrdinal"], "provenance": ["source", "page", "start", "end"], "units": "Integer currency cents"},
+    "Publication": {"key": ["importJob"], "localTestActorPrefix": "dev:", "visibility": "Complete reconciled set"}
+  },
+  "bindings": {"input": "Existing dedicated DEV SharePoint library", "staging": "Local SQLite reference implementation", "productionOutputs": []}
+}
