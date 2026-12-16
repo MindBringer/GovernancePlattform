@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { asDraft, duplicateReview, makeDecision, parseMoney, portalUrl, retryVersion } from '../lib/webparts/invoiceReview/model.js';
+import { asDraft, duplicateReview, failureTag, makeDecision, parseMoney, portalUrl, retryVersion } from '../lib/webparts/invoiceReview/model.js';
 
 const site = 'https://example.sharepoint.com/sites/Acceptance';
 const version = 'a'.repeat(64);
@@ -64,4 +64,25 @@ test('editable data keeps cents and leaves technical packet data out of the revi
   assert.equal(parseMoney('-0,09'), -9);
   assert.equal(parseMoney(' 0,00 '), 0);
   assert.equal(parseMoney('9,989'), undefined);
+});
+
+test('two clicks on one error converge while a subsequent error can restart the same approved job', async () => {
+  const item = { Id: 41, ReleaseStatus: 'Übernahmefehler', ReviewState: 'Freigabebereit',
+    ProposalVersion: 'b'.repeat(64), __metadata: { etag: '"5"' },
+    InvoiceDraft: JSON.stringify({ version, invoice: {}, issues: [], lines: [] }) };
+  const again = row => makeDecision(41, version, 'retry', {}, failureTag(row, version));
+  const first = await again(item);
+  assert.deepEqual(first, await again(item));
+  const next = await again({ ...item, __metadata: { etag: '"7"' } });
+  assert.notEqual(first.RequestKey, next.RequestKey);
+  assert.notEqual(first.RequestKey, (await makeDecision(41, version, 'retry', {})).RequestKey);
+  assert.equal(first.ExpectedVersion, next.ExpectedVersion);
+  assert.equal(next.Changes, '{}');
+  for (const change of [{ ReleaseStatus: 'Vorgemerkt' }, { ReleaseStatus: 'Veröffentlicht' },
+    { ReviewState: 'Abgelehnt' }, { InvoiceDraft: '' }, { ActiveRequest: 'busy' },
+    { ProposalVersion: '' }, { __metadata: { etag: '*' } }, { __metadata: undefined }]) {
+    assert.throws(() => failureTag({ ...item, ...change }, version));
+  }
+  await assert.rejects(makeDecision(41, version, 'approve', {}, '"5"'));
+  await assert.rejects(makeDecision(41, version, 'retry', { reason: 'edit' }, '"5"'));
 });

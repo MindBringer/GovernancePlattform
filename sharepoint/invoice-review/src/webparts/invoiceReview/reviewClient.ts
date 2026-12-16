@@ -1,6 +1,6 @@
 import { SPHttpClient, SPHttpClientResponse } from '@microsoft/sp-http';
 import { uploadPath, workbookLink } from './dashboardModel';
-import { Changes, Decision, makeDecision, ReviewItem, validListId } from './model';
+import { Changes, Decision, failureTag, makeDecision, ReviewItem, validListId } from './model';
 
 interface SharePointResult<T> { d: T }
 interface ItemsResult<T> { results: T[] }
@@ -111,8 +111,18 @@ export class ReviewClient {
     return result.results;
   }
 
-  public async submit(caseId: number, version: string, action: Decision, changes: Changes): Promise<DecisionReceipt> {
-    const entry = await makeDecision(caseId, version, action, changes);
+  public async submit(caseId: number, version: string, action: Decision, changes: Changes,
+    failed?: ReviewItem): Promise<DecisionReceipt> {
+    const tag = failed ? failureTag(failed, version) : undefined;
+    const entry = await makeDecision(caseId, version, action, changes, tag);
+    if (failed) {
+      const current = await this.get<ReviewItem>(this.review + '/items(' + caseId +
+        ')?$select=Id,ReviewState,ReleaseStatus,InvoiceDraft,ProposalVersion,ActiveRequest');
+      if (failed.Id !== caseId || current.Id !== caseId || failureTag(current, version) !== tag ||
+          failed.ProposalVersion !== current.ProposalVersion) {
+        throw new Error('Der Auftrag wurde inzwischen geändert. Bitte den Status aktualisieren.');
+      }
+    }
     const { ListItemEntityTypeFullName: entityType } = await this.get<{ ListItemEntityTypeFullName: string }>(
       this.decisions + '?$select=ListItemEntityTypeFullName');
     const result: SPHttpClientResponse = await this.http.post(this.decisions + '/items',

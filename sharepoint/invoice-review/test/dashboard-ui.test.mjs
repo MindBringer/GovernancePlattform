@@ -11,7 +11,7 @@ const site = 'https://example.sharepoint.com/sites/Acceptance';
 const id = n => '00000000-0000-0000-0000-' + String(n).padStart(12, '0');
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
-function setup(access = true) {
+function setup(access = true, readCase) {
   const { window } = new JSDOM('<main></main>', { url: site });
   const { document } = window;
   const modules = {
@@ -37,7 +37,9 @@ function setup(access = true) {
   const http = {
     async get(path) {
       let d;
-      if (path.includes('RootFolder')) d = { EffectiveBasePermissions: { Low: access ? '3' : '1' },
+      if (readCase && path.includes('/items(41)?')) d = readCase();
+      else if (path.includes('ListItemEntityTypeFullName')) d = { ListItemEntityTypeFullName: 'SP.Data.RequestsListItem' };
+      else if (path.includes('RootFolder')) d = { EffectiveBasePermissions: { Low: access ? '3' : '1' },
         RootFolder: { ServerRelativeUrl: '/sites/Acceptance/Invoices' } };
       else if (path.includes('WorkbookPath')) d = { WorkbookPath: '/sites/Acceptance/Documents/verified.xlsx' };
       else d = { results: path.includes('$filter=') ? [older] : data };
@@ -45,6 +47,7 @@ function setup(access = true) {
     },
     async post(path, config, options) {
       calls.push({ path, options });
+      if (readCase) return { ok: true, json: async () => ({ d: { Id: 17 } }) };
       return calls.length === 1 ? { ok: true } : { ok: false, status: 409 };
     }
   };
@@ -86,4 +89,28 @@ test('multi-file upload only creates original files and reports conflicts indivi
   assert.match(document.body.textContent, /Eingegangen/);
   assert.match(document.body.textContent, /schon vorhanden/);
   assert.ok(!document.querySelector('button[disabled]'));
+});
+
+test('a fresh status check blocks a stale retry before the decision list is written', async () => {
+  const version = 'c'.repeat(64);
+  const old = { Id: 41, ReleaseStatus: 'Übernahmefehler', ReviewState: 'Freigabebereit',
+    ProposalVersion: 'b'.repeat(64), __metadata: { etag: '"6"' },
+    InvoiceDraft: JSON.stringify({ version, invoice: {}, issues: [], lines: [] }) };
+  let fresh;
+  const { client, calls } = setup(true, () => fresh);
+  const submit = () => client.submit(41, version, 'retry', {}, old);
+  for (const change of [{ Id: 42 }, { ReleaseStatus: 'Wird übernommen' }, { ReleaseStatus: 'Veröffentlicht' },
+    { __metadata: { etag: '"7"' } }, { ProposalVersion: 'd'.repeat(64) }]) {
+    fresh = { ...old, ...change };
+    await assert.rejects(submit());
+  }
+  assert.equal(calls.length, 0);
+  fresh = old;
+  assert.equal((await submit()).Id, 17);
+  assert.equal(calls.length, 1);
+  const request = JSON.parse(calls[0].options.body);
+  assert.equal(request.Decision, 'retry');
+  assert.equal(request.Changes, '{}');
+  assert.equal(request.ExpectedVersion, version);
+  assert.equal(request.ReviewCaseId, 41);
 });

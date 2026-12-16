@@ -52,7 +52,7 @@ function entry(row: ReviewItem, site: string): HTMLLIElement {
   price.title = 'Rechnungsbetrag brutto';
   const badge = node('span', status(row), styles.badge);
   badge.dataset.group = group;
-  const open = link(group === 'open' || group === 'failed' ? 'Prüfen' : 'Ansehen', href, styles.action);
+  const open = link(group === 'failed' ? 'Fehler prüfen' : group === 'open' ? 'Prüfen' : 'Ansehen', href, styles.action);
   open.setAttribute('aria-label', open.textContent + ' · Fall ' + row.Id);
   item.append(details, price, badge, open);
   return item;
@@ -153,6 +153,10 @@ export function renderDashboard(root: HTMLElement, client: ReviewClient, site: s
     const list = node('ul', '', styles.list);
     visible.slice(0, limit).forEach(row => list.append(entry(row, site)));
     results.replaceChildren(list);
+    if (active === 'failed' && visible.length) {
+      results.prepend(node('p', 'Diese Fälle sind noch nicht veröffentlicht. Bitte zuerst die Ursache klären und den Bestand prüfen. ' +
+        'Bei einem Übernahmefehler bleibt der Vorschlag erhalten. Den Beleg nicht erneut hochladen.', styles.error));
+    }
     if (!visible.length) {
       results.append(node('p', term ? 'Keine passenden Vorgänge in dieser Ansicht.' :
         active === 'open' ? 'Zurzeit ist keine Rechnung zur Prüfung offen.' : 'Keine Vorgänge in dieser Ansicht.', styles.empty));

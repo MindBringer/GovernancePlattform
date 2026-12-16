@@ -121,13 +121,28 @@ export function retryVersion(row: ReviewItem, draft?: Draft): string | undefined
   return tag && listVersion.test(tag) ? tag : undefined;
 }
 
-export async function makeDecision(caseId: number, version: string, action: Decision, changes: Changes):
+export function failureTag(row: ReviewItem, draftVersion: string): string {
+  const etag = row.__metadata?.etag;
+  if (row.ReleaseStatus !== 'Übernahmefehler' || row.ActiveRequest || row.ReviewState === 'Abgelehnt' ||
+      !reviewVersion.test(row.ProposalVersion || '') || !reviewVersion.test(draftVersion) ||
+      !etag || !listVersion.test(etag) || asDraft(row)?.version !== draftVersion) {
+    throw new Error('Der fehlgeschlagene Auftrag ist nicht eindeutig. Bitte den Fall neu laden.');
+  }
+  return etag;
+}
+
+export async function makeDecision(caseId: number, version: string, action: Decision, changes: Changes, failedAt?: string):
 Promise<{ Title: string; ReviewCaseId: number; ExpectedVersion: string; Decision: Decision; Changes: string; RequestKey: string }> {
   if (!Number.isSafeInteger(caseId) || caseId < 1 || !(reviewVersion.test(version) || (action === 'retry' && listVersion.test(version)))) {
     throw new Error('Der Vorschlag ist nicht aktuell. Bitte den Prüffall neu laden.');
   }
   const serialized = JSON.stringify(changes);
-  const bytes = new TextEncoder().encode(JSON.stringify([caseId, version, action, changes]));
+  // One attempt per confirmed failure. The server still validates the original invoice and proposal.
+  if (failedAt !== undefined && (action !== 'retry' || !reviewVersion.test(version) ||
+      !listVersion.test(failedAt) || serialized !== '{}')) throw new Error('Ungültiger Wiederanlauf.');
+  const identity: unknown[] = [caseId, version, action, changes];
+  if (failedAt !== undefined) identity.push(['Übernahmefehler', failedAt]);
+  const bytes = new TextEncoder().encode(JSON.stringify(identity));
   const hash = await crypto.subtle.digest('SHA-256', bytes);
   return {
     Title: 'Rechnungsprüfung ' + caseId, ReviewCaseId: caseId, ExpectedVersion: version,
