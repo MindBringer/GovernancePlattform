@@ -7,8 +7,10 @@
     "operation": "publication",
     "maxWorkbookBytes": 2000000,
     "usesGraphWrite": false,
-    "requiredChecks": ["invoice", "positions", "months", "netCents", "sourceHash", "baselineHash", "workbookHash"],
-    "verifyProtectedAndPublishedBytes": true
+    "requiredChecks": ["invoice", "positions", "months", "netCents", "sourceHash", "baselineHash", "workbookHash", "storageHash"],
+    "verifyProtectedAndPublishedBytes": true,
+    "protectedComparison": "SHA-256 over named package parts, localized SharePoint content-type labels and generated IDs normalized, verified zero padding omitted",
+    "publishedComparison": "exact copy of verified protected file"
   },
   "lists": {
     "review": {

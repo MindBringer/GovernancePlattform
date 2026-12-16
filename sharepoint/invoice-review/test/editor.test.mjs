@@ -11,6 +11,13 @@ const site = 'https://example.sharepoint.com/sites/Acceptance';
 const id = n => '00000000-0000-0000-0000-' + String(n).padStart(12, '0');
 const files = file => readFileSync(new URL('../src/webparts/invoiceReview/' + file, import.meta.url), 'utf8');
 const tick = () => new Promise(resolve => setImmediate(resolve));
+async function until(condition, message) {
+  const end = performance.now() + 3000;
+  while (!condition()) {
+    if (performance.now() >= end) assert.fail(message);
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+}
 const version = 'b'.repeat(64);
 const tag = '"' + id(7) + ',2"';
 
@@ -77,7 +84,7 @@ test('legacy draft opens inside the dashboard, uses the single-item HTTP tag and
   assert.ok(document.querySelector('dialog[open] iframe'));
   assert.ok(!find('Freigeben'));
   find('Vorschlag aufbereiten').click();
-  for (let i=0; i<10 && !find('Freigeben'); i++) await tick();
+  await until(() => calls.length > 0 && find('Freigeben'), 'The prepared draft did not open');
   assert.equal(calls.length, 1);
   assert.equal(calls[0].ExpectedVersion, tag);
   assert.equal(calls[0].Decision, 'retry');
@@ -87,7 +94,7 @@ test('legacy draft opens inside the dashboard, uses the single-item HTTP tag and
   input.value = 'Beispiel GmbH';
   input.dispatchEvent(new window.Event('input'));
   find('Speichern und freigeben').click();
-  for (let i=0; i<10 && calls.length<2; i++) await tick();
+  await until(() => calls.length >= 2, 'The approval was not submitted');
   assert.equal(calls.length, 2);
   assert.equal(calls[1].Decision, 'approve');
   assert.equal(calls[1].ExpectedVersion, version);

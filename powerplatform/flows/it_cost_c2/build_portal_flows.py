@@ -561,6 +561,7 @@ def publication_flow(settings):
             "equals(body('Update_Protected_Workbook')?['status'],'verified')",
             f"not(empty({REPORT}?['content']))",
             f"equals(length(coalesce({CHECKS}?['workbookHash'],'')),64)",
+            f"equals(length(coalesce({CHECKS}?['storageHash'],'')),64)",
             f"equals({CHECKS}?['state'],'verified')",
             f"equals({CHECKS}?['invoice'],{PACKET}?['proposal']?['number'])",
             f"equals({CHECKS}?['positions'],length({PACKET}?['proposal']?['lines']))",
@@ -573,15 +574,22 @@ def publication_flow(settings):
              "body":f"@base64ToBinary({REPORT}?['content'])"},"Verify_Checked_Workbook",True),
         "Read_Checked_Workbook":file_op(settings,"Read_Checked_Workbook","GetFileContentByPath",
             {"path":draft_path,"inferContentType":True},"Create_Protected_Workbook"),
-        "Verify_Protected_Bytes":condition("Verify_Protected_Bytes","Read_Checked_Workbook",
-            f"equals(base64(body('Read_Checked_Workbook')),{REPORT}?['content'])",
+        "Inspect_Stored_Workbook":service(settings,"Inspect_Stored_Workbook","publication",{
+            **runtime_source,
+            "existing":dynamic({"expectedStorageHash":f"{CHECKS}?['storageHash']",
+                                "content":"base64(body('Read_Checked_Workbook'))"})
+        },"Read_Checked_Workbook"),
+        "Verify_Protected_Bytes":condition("Verify_Protected_Bytes","Inspect_Stored_Workbook",all_of(
+            "equals(body('Inspect_Stored_Workbook')?['status'],'verified')",
+            f"equals(body('Inspect_Stored_Workbook')?['packet']?['storageHash'],{CHECKS}?['storageHash'])",
+            "equals(length(coalesce(body('Inspect_Stored_Workbook')?['packet']?['workbookHash'],'')),64)"),
             {"Reject_Changed_Copy":terminal("Reject_Changed_Copy","Die zurückgelesene Arbeitskopie weicht vom Prüfergebnis ab.")}),
         "Save_Immutable_Release":file_op(settings,"Save_Immutable_Release","CreateFile",
             {"folderPath":settings.release_folder,"name":"@" + name,"body":"@body('Read_Checked_Workbook')"},"Verify_Protected_Bytes",True),
         "Read_Immutable_Release":file_op(settings,"Read_Immutable_Release","GetFileContentByPath",
             {"path":"@" + release_path,"inferContentType":True},"Save_Immutable_Release"),
         "Verify_Immutable_Bytes":condition("Verify_Immutable_Bytes","Read_Immutable_Release",
-            "equals(body('Read_Immutable_Release'),body('Read_Checked_Workbook'))",
+            "equals(base64(body('Read_Immutable_Release')),base64(body('Read_Checked_Workbook')))",
             {"Reject_Artifact":terminal("Reject_Artifact","Die gespeicherte Excel-Fassung stimmt nicht mit der geprüften Kopie überein.")}),
         "Recheck_Original":service(settings,"Recheck_Original","publication",runtime_source,"Verify_Immutable_Bytes"),
         "Verify_Before_Business_Write":condition("Verify_Before_Business_Write","Recheck_Original",
@@ -595,7 +603,9 @@ def publication_flow(settings):
             "equals(body('Read_Source_Before_Commit')?['d']?['OData__UIVersionString'],body('Recheck_Original')?['version']))",
             {"Reject_Late_Review_Edit":terminal("Reject_Late_Review_Edit","Die Prüfdaten oder Bibliotheksversion hat sich geändert.")}),
         "Build_Release_Manifest":action("Build_Release_Manifest","Compose","Verify_Review_Before_Commit",inputs=dynamic({
-            "id":f"{job}?['ReleaseKey']","workbook":workbook_url,"checks":CHECKS,"jobId":ID,
+            "id":f"{job}?['ReleaseKey']","workbook":workbook_url,"jobId":ID,
+            "checks":f"setProperty(setProperty({CHECKS},'renderedHash',{CHECKS}?['workbookHash']),"
+                     "'workbookHash',body('Inspect_Stored_Workbook')?['packet']?['workbookHash'])",
         })),
         "Switch_Active_Pointer":http_sharepoint(settings,"Switch_Active_Pointer",pointer,"Build_Release_Manifest",
             body=json_body(settings.entities["pointer"],{"ReleaseId":f"{job}?['ReleaseKey']","WorkbookPath":workbook_path,
@@ -612,7 +622,7 @@ def publication_flow(settings):
     })
     stages["Confirm_Active_Pointer"]["runAfter"] = {"Switch_Active_Pointer":EXPLICIT_RESULTS}
     for step in ("Read_Current_Workbook", "Update_Protected_Workbook", "Create_Protected_Workbook",
-                 "Read_Checked_Workbook", "Save_Immutable_Release", "Read_Immutable_Release"):
+                 "Read_Checked_Workbook", "Inspect_Stored_Workbook", "Save_Immutable_Release", "Read_Immutable_Release"):
         stages[step]["runtimeConfiguration"] = {"secureData":{"properties":["inputs","outputs"]}}
     raw = definition(settings,"IT-Kosten – Gemeinsame Veröffentlichung",
         trigger(settings,"releases","GetOnUpdatedItems",expression="equals(triggerBody()?['State'],'Vorgemerkt')"),

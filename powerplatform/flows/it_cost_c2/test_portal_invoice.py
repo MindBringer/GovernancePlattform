@@ -485,7 +485,16 @@ class NativeWorkflowContractTest(unittest.TestCase):
         self.assertIn("base64(body('Read_Current_Workbook'))", writer["inputs"]["parameters"]["body/existing"])
         self.assertEqual(writer["runtimeConfiguration"]["secureData"]["properties"], ["inputs","outputs"])
         self.assertEqual(actions["Create_Protected_Workbook"]["runAfter"], {"Verify_Checked_Workbook":["Succeeded"]})
-        self.assertIn("base64(body('Read_Checked_Workbook'))", actions["Verify_Protected_Bytes"]["expression"])
+        stored = actions["Inspect_Stored_Workbook"]
+        self.assertEqual(stored["runAfter"], {"Read_Checked_Workbook":["Succeeded"]})
+        self.assertEqual(stored["runtimeConfiguration"]["secureData"]["properties"], ["inputs","outputs"])
+        self.assertIn("base64(body('Read_Checked_Workbook'))", stored["inputs"]["parameters"]["body/existing"])
+        self.assertIn("expectedStorageHash", stored["inputs"]["parameters"]["body/existing"])
+        self.assertIn("['storageHash']", actions["Verify_Checked_Workbook"]["expression"])
+        self.assertEqual(actions["Verify_Protected_Bytes"]["runAfter"], {"Inspect_Stored_Workbook":["Succeeded"]})
+        self.assertIn("['storageHash']", actions["Verify_Protected_Bytes"]["expression"])
+        self.assertIn("equals(base64(body('Read_Immutable_Release')),base64(body('Read_Checked_Workbook')))",
+                      actions["Verify_Immutable_Bytes"]["expression"])
         self.assertEqual(actions["Save_Immutable_Release"]["runAfter"], {"Verify_Protected_Bytes":["Succeeded"]})
         self.assertEqual(actions["Recheck_Original"]["runAfter"], {"Verify_Immutable_Bytes":["Succeeded"]})
         self.assertNotIn("RunScriptProd", json.dumps(actions))
@@ -538,6 +547,7 @@ class NativeWorkflowContractTest(unittest.TestCase):
             "Read_Recovery_Draft": {"item", "sourceUrl", "legacy", "existing"},
             "Verify_Current_Original": release | {"beforeWorkbook"},
             "Update_Protected_Workbook": release | {"beforeWorkbook", "existing"},
+            "Inspect_Stored_Workbook": release | {"existing"},
             "Recheck_Original": release,
         }
         self.assertEqual(set(calls), set(expected))
