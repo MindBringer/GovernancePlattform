@@ -17,7 +17,13 @@ Auf der Seite **IT-Kosten** zeigt der Webpart die Vorgänge, die das angemeldete
 
 Ein oder mehrere Originale auswählen oder auf **Belege hochladen** ziehen. Pro Beleg eine PDF-Datei bis 32 MB oder eine XML-Datei bis 2 MB verwenden. Der Upload unter der aktuellen SharePoint-Identität ersetzt keine Datei. **Aktualisieren** lädt die Vorgänge und den Verweis auf die zuletzt geprüfte Excel-Datei erneut. Bei einem unbestätigten Upload zuerst die Bibliothek öffnen. **Prüfen** öffnet den gewählten Fall neben dem Original, auch außerhalb der jüngsten 100 Fälle.
 
-Für die Startseite das Website-Paket 1.1.0.0 installieren und denselben Webpart wie auf der Prüfseite mit `dashboard=true` einbinden. `reviewListId`, `decisionListId`, `invoiceListId` und `pointerListId` bezeichnen die lokalen Listen. Der Webpart prüft Zielordner und Hinzufügerecht. Der gültige Excel-Pfad kommt aus `WorkbookPath` des Veröffentlichungseintrags 1. Auf der Prüfseite bleibt der Übersichtsmodus aus. Der Direktlink verwendet `?fall=<Nummer>`. Die Seite erteilt keine zusätzlichen Zugriffsrechte.
+Für die Startseite das Website-Paket 1.1.1.0 installieren und denselben Webpart wie auf der Prüfseite mit `dashboard=true` einbinden. `reviewListId`, `decisionListId`, `invoiceListId` und `pointerListId` bezeichnen die lokalen Listen. Der Webpart prüft Zielordner und Hinzufügerecht. Der gültige Excel-Pfad kommt aus `WorkbookPath` des Veröffentlichungseintrags 1. Auf der Prüfseite bleibt der Übersichtsmodus aus. Der Direktlink verwendet `?fall=<Nummer>`. Die Seite erteilt keine zusätzlichen Zugriffsrechte.
+
+## Wiederanlauf nach einem Übernahmefehler
+
+Der Reiter **Fehler** öffnet den betroffenen Auftrag mit dem unveränderlichen Vorschlag. Nach Klärung der technischen Ursache den aktiven Excel-Stand, bereits übernommene Positionen und die Originaldatei abgleichen. Ein berechtigtes IT-Mitglied kann über **Erneut versuchen** denselben Auftrag fortsetzen. Die Annahme der Anfrage bestätigt noch keine Veröffentlichung.
+
+Bei einer fehlgeschlagenen Veröffentlichung liest der Webpart den Fall direkt vor dem Absenden erneut. Eine geänderte Fallversion, ein getauschter Vorschlag oder ein laufender beziehungsweise abgeschlossener Auftrag stoppt den Versuch. Der Anfrageschlüssel umfasst zusätzlich die SharePoint-Version des fehlgeschlagenen Falls. Zwei Klicks auf denselben Fehler verwenden denselben Schlüssel. Erst ein neuer Fehlerstand ermöglicht einen neuen Versuch am selben Auftrag. Andere Entscheidungen und reguläre Neuauswertungen behalten ihr bisheriges Schlüsselformat.
 
 ## Amazon Business ab Regelstand 1.2
 

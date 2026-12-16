@@ -1,6 +1,6 @@
 import { BaseClientSideWebPart } from '@microsoft/sp-webpart-base';
 import { IPropertyPaneConfiguration, PropertyPaneTextField, PropertyPaneToggle } from '@microsoft/sp-property-pane';
-import { asDraft, Decision, Draft, duplicateReview, Editable, Issue, parseMoney, portalUrl, retryVersion, ReviewItem } from './model';
+import { asDraft, Decision, Draft, duplicateReview, Editable, failureTag, Issue, parseMoney, portalUrl, retryVersion, ReviewItem } from './model';
 import { renderDashboard } from './dashboard';
 import { requestedCase } from './dashboardModel';
 import { ReviewClient } from './reviewClient';
@@ -198,7 +198,8 @@ export default class InvoiceReviewWebPart extends BaseClientSideWebPart<Properti
     const resolved = ['Veröffentlicht', 'Abgelehnt', 'Dublette', 'Kein Rechnungsbeleg', 'Vorgemerkt', 'Wird übernommen'].indexOf(state) >= 0;
     const site = this.context.pageContext.web.absoluteUrl;
     const prior = duplicateReview(site, draft);
-    const disabled = !this.canDecide || this.busy || resolved || !!draft?.booking;
+    const failed = state === 'Übernahmefehler';
+    const disabled = !this.canDecide || this.busy || resolved || !!draft?.booking || failed;
     this.details.append(element('h3', draft?.invoice.number?.toString() || item.Title), element('p', state, styles.status));
     const resolution = item.Resolution || item.ReviewPublicationResult || item.ReviewReason;
     if (resolution) this.details.append(element('p', resolution));
@@ -240,6 +241,18 @@ export default class InvoiceReviewWebPart extends BaseClientSideWebPart<Properti
     editor.addEventListener('submit', event => event.preventDefault());
     split.append(preview, editor);
     this.details.append(split);
+    if (failed) {
+      editor.append(element('p', 'Die Veröffentlichung ist fehlgeschlagen. Die zuletzt bestätigte Excel-Fassung bleibt aktiv. ' +
+        'Bitte zuerst den Bestand und die Fehlerursache prüfen. Der Wiederanlauf verwendet den bestehenden Auftrag unverändert.'));
+      if (this.canDecide && !this.busy && !draft?.booking) {
+        try {
+          failureTag(item, draft?.version || '');
+          editor.append(button('Erneut versuchen', () => { this.watchTask(this.submit('retry')); }, true));
+        } catch {
+          editor.append(element('p', 'Auftrag oder Version unklar. Bitte den Status aktualisieren.', styles.problem));
+        }
+      }
+    }
     if (!draft || !item.InvoiceDraft) {
       editor.append(element('p', state === 'Technischer Fehler' ? 'Der Beleg konnte noch nicht gelesen werden.' :
         'Der bestehende Beleg kann für diese Prüfansicht aufbereitet werden.'));
@@ -293,7 +306,7 @@ export default class InvoiceReviewWebPart extends BaseClientSideWebPart<Properti
       editor.append(list);
     }
     if (disabled) return;
-    if (state === 'Technischer Fehler' || state === 'Übernahmefehler') {
+    if (state === 'Technischer Fehler') {
       editor.append(button('Erneut versuchen', () => { this.watchTask(this.submit('retry')); }, true));
       return;
     }
@@ -338,10 +351,12 @@ export default class InvoiceReviewWebPart extends BaseClientSideWebPart<Properti
     };
     this.draw();
     try {
-      const receipt = await this.client.submit(view.item.Id, version, action, changes);
+      const failure = view.item.ReleaseStatus === 'Übernahmefehler' ? view.item : undefined;
+      const receipt = await this.client.submit(view.item.Id, version, action, changes, failure);
       view.changed = false;
       this.waitingFor = view.item.Id;
-      this.status('Entscheidung gespeichert. Die Verarbeitung läuft.');
+      this.status(action === 'retry' ? 'Wiederanlauf angefordert. Bitte auf die Bestätigung warten.' :
+        'Entscheidung gespeichert. Die Verarbeitung läuft.');
       this.watchTask(this.pollDecision(view.item.Id, receipt.Id));
     } catch (error) {
       this.status(error);
