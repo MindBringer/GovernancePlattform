@@ -1,5 +1,6 @@
 """Authenticated analysis and authorization for the Power Automate invoice flows."""
 
+from datetime import datetime, timezone
 import json
 import logging
 import os
@@ -194,8 +195,14 @@ def verify_publication(payload, graph, scope, host):
                             and (not proposal.get("due") or day_from_column(observed.get("DueDate")) == proposal.get("due")))
         if not (payload.get("resume") is True and metadata_matches):
             raise InvalidDecision("Die Rechnungsdatei hat eine neuere Version. Bitte erneut prüfen.")
-    return {"status": "verified", "name": candidates[0]["name"], "version": observed.get("_UIVersionString"),
-            "key": fingerprint([wanted["item"], packet["version"]])}
+    result = {"status": "verified", "name": candidates[0]["name"], "version": observed.get("_UIVersionString"),
+              "key": fingerprint([wanted["item"], packet["version"]])}
+    if "existing" in payload:
+        from workbook_release import render_report
+        if payload.get("beforeWorkbook") is not True:
+            raise InvalidDecision("Für die Excel-Erstellung ist die vollständige Vorprüfung erforderlich.")
+        result["packet"] = render_report(payload["existing"], packet, result["name"], datetime.now(timezone.utc).date())
+    return result
 
 
 @app.route(route="it-kosten/{operation}", methods=["POST"], trigger_arg_name="request")
@@ -203,7 +210,7 @@ def invoice_portal(request: func.HttpRequest):
     operation = request.route_params.get("operation")
     if operation not in {"intake", "decision", "publication", "membership", "recovery"}:
         return response({"status": "invalid"}, 404)
-    if len(request.get_body()) > MAX_REQUEST_BYTES:
+    if len(request.get_body()) > (3_000_000 if operation == "publication" else MAX_REQUEST_BYTES):
         return response({"status": "invalid", "reason": "Der Vorgang ist zu umfangreich."}, 413)
     try:
         payload = request.get_json()

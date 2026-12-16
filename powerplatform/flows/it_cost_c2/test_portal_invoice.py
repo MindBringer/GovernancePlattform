@@ -262,9 +262,9 @@ class PortalReviewTest(unittest.TestCase):
             package(path)
             with ZipFile(path) as archive:
                 files=set(archive.namelist())
-                for entry in ("function_app.py", "host.json", "requirements.txt"):
+                for entry in files:
                     self.assertEqual(archive.getinfo(entry).external_attr >> 16, 0o100644)
-                self.assertIn("function_app.py",files)
+                self.assertTrue({"function_app.py","host.json","requirements.txt","powerplatform/flows/it_cost_c2/workbook_release.py"} <= files)
                 self.assertIn("architecture/it-cost-review.yaml",files)
                 self.assertIn("powerplatform/flows/it_cost_c2/portal_function.py",files)
                 self.assertFalse(any("settings" in name.lower() or "env" in name.lower() for name in files))
@@ -477,6 +477,19 @@ class NativeWorkflowContractTest(unittest.TestCase):
         self.assertTrue(nodes["Read_Active_Pointer"]["inputs"]["parameters"]["parameters/uri"].endswith(
             "/items(1)?$select=Id,Title,ReleaseId,WorkbookPath,Manifest,Excel_x002d__x00dc_bersicht"))
 
+    def test_excel_render_and_readback_must_complete_before_business_write(self):
+        actions = self.flows["invoice-publication"]["definition"]["actions"]["Publish_Invoice"]["actions"]
+        writer = actions["Update_Protected_Workbook"]
+        self.assertEqual(writer["inputs"]["parameters"]["operation"], "publication")
+        self.assertIs(writer["inputs"]["parameters"]["body/beforeWorkbook"], True)
+        self.assertIn("base64(body('Read_Current_Workbook'))", writer["inputs"]["parameters"]["body/existing"])
+        self.assertEqual(writer["runtimeConfiguration"]["secureData"]["properties"], ["inputs","outputs"])
+        self.assertEqual(actions["Create_Protected_Workbook"]["runAfter"], {"Verify_Checked_Workbook":["Succeeded"]})
+        self.assertIn("base64(body('Read_Checked_Workbook'))", actions["Verify_Protected_Bytes"]["expression"])
+        self.assertEqual(actions["Save_Immutable_Release"]["runAfter"], {"Verify_Protected_Bytes":["Succeeded"]})
+        self.assertEqual(actions["Recheck_Original"]["runAfter"], {"Verify_Immutable_Bytes":["Succeeded"]})
+        self.assertNotIn("RunScriptProd", json.dumps(actions))
+
     def test_human_requests_cannot_set_their_actor_and_recovery_is_a_separate_event(self):
         decision = json.dumps(self.flows["invoice-decision"]["definition"],ensure_ascii=False)
         self.assertIn("Author/EMail",decision)
@@ -524,6 +537,7 @@ class NativeWorkflowContractTest(unittest.TestCase):
             "Authorize_Recovery": {"actor"},
             "Read_Recovery_Draft": {"item", "sourceUrl", "legacy", "existing"},
             "Verify_Current_Original": release | {"beforeWorkbook"},
+            "Update_Protected_Workbook": release | {"beforeWorkbook", "existing"},
             "Recheck_Original": release,
         }
         self.assertEqual(set(calls), set(expected))

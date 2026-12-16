@@ -114,7 +114,22 @@ export class ReviewClient {
   public async submit(caseId: number, version: string, action: Decision, changes: Changes,
     failed?: ReviewItem): Promise<DecisionReceipt> {
     const tag = failed ? failureTag(failed, version) : undefined;
-    const entry = await makeDecision(caseId, version, action, changes, tag);
+    let expected = version;
+    if (action === 'retry' && !failed && !/^[0-9a-f]{64}$/.test(version)) {
+      // A collection returns the short metadata tag. The flow reads an individual
+      // item and uses its HTTP ETag for concurrency, falling back to the body.
+      if (!Number.isSafeInteger(caseId) || caseId < 1) throw new Error('Unbekannter Prüffall.');
+      const result = await this.http.get(this.review + '/items(' + caseId +
+        ')?$select=Id,ReviewState,ReleaseStatus,InvoiceDraft,ActiveRequest', SPHttpClient.configurations.v1, this.options);
+      if (!result.ok) throw new Error('Der aktuelle Prüfstand konnte nicht geladen werden.');
+      const { d: current } = await result.json() as SharePointResult<ReviewItem>;
+      if (current.Id !== caseId || current.InvoiceDraft || current.ActiveRequest || current.ReleaseStatus ||
+          current.ReviewState === 'Abgelehnt' || current.__metadata?.etag !== version) {
+        throw new Error('Dieser Fall wurde inzwischen geändert. Bitte den Status aktualisieren.');
+      }
+      expected = result.headers.get('ETag') || version;
+    }
+    const entry = await makeDecision(caseId, expected, action, changes, tag);
     if (failed) {
       const current = await this.get<ReviewItem>(this.review + '/items(' + caseId +
         ')?$select=Id,ReviewState,ReleaseStatus,InvoiceDraft,ProposalVersion,ActiveRequest');

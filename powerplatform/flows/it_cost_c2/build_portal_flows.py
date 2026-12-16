@@ -30,7 +30,8 @@ PACKET = "json(body('Read_Review_Case')?['d']?['ProposalData'])"
 CANDIDATE = "body('Analyse_Invoice')"
 DECISION = "body('Validate_Decision')"
 POINTER = "body('Read_Active_Pointer')?['d']"
-CHECKS = "json(body('Update_Protected_Workbook')?['result'])"
+REPORT = "body('Update_Protected_Workbook')?['packet']"
+CHECKS = REPORT + "?['checks']"
 CASE_FIELDS = ("Id,Title,SourceItemId,ImportKey,SourceInvoice,ReviewSourcePreview,InvoiceDraft,IntakeStatus,"
                "ReleaseStatus,Resolution,ActiveRequest,ProposalData,ProposalVersion,ReviewState")
 REQUEST_FIELDS = "Id,AuthorId,EditorId,Author/EMail,Created,Modified,ReviewCaseId,ExpectedVersion,Decision,Changes,RequestKey"
@@ -552,28 +553,31 @@ def publication_flow(settings):
                                   inputs="@concat('IT-Kosten-Freigabe-',workflow()?['run']?['name'],'.xlsx')"),
         "Read_Current_Workbook":file_op(settings,"Read_Current_Workbook","GetFileContentByPath",
             {"path":f"@substring({POINTER}?['WorkbookPath'],{len(site_path)})","inferContentType":True},"Release_Filename"),
-        "Create_Protected_Workbook":file_op(settings,"Create_Protected_Workbook","CreateFile",
-            {"folderPath":settings.draft_folder,"name":"@" + name,"body":"@body('Read_Current_Workbook')"},"Read_Current_Workbook",True),
-        "Read_Workbook_Identifier":file_op(settings,"Read_Workbook_Identifier","GetFileMetadataByPath",{"path":draft_path},"Create_Protected_Workbook"),
-        "Update_Protected_Workbook":op(settings, "Update_Protected_Workbook","RunScriptProdV2",{
-            **settings.workbook, "file":"@body('Read_Workbook_Identifier')?['Id']",
-            "ScriptParameters/approvedCase":f"@string(setProperty(setProperty({PACKET},'filename',body('Verify_Current_Original')?['name']),'asOfDate',formatDateTime(utcNow(),'yyyy-MM-dd')))"
-        },"Read_Workbook_Identifier",connection="excel",write=True),
-        "Read_Persisted_Workbook":file_op(settings,"Read_Persisted_Workbook","GetFileMetadataByPath",{"path":draft_path},"Update_Protected_Workbook"),
-        "Verify_Checked_Workbook":condition("Verify_Checked_Workbook","Read_Persisted_Workbook",all_of(
+        "Update_Protected_Workbook":service(settings,"Update_Protected_Workbook","publication",{
+            **runtime_source,"beforeWorkbook":True,
+            "existing":dynamic({"name":name, "content":"base64(body('Read_Current_Workbook'))"})
+        },"Read_Current_Workbook"),
+        "Verify_Checked_Workbook":condition("Verify_Checked_Workbook","Update_Protected_Workbook",all_of(
+            "equals(body('Update_Protected_Workbook')?['status'],'verified')",
+            f"not(empty({REPORT}?['content']))",
+            f"equals(length(coalesce({CHECKS}?['workbookHash'],'')),64)",
             f"equals({CHECKS}?['state'],'verified')",
             f"equals({CHECKS}?['invoice'],{PACKET}?['proposal']?['number'])",
             f"equals({CHECKS}?['positions'],length({PACKET}?['proposal']?['lines']))",
             f"equals({CHECKS}?['netCents'],{PACKET}?['proposal']?['net_cents'])",
             f"equals({CHECKS}?['sourceHash'],{PACKET}?['source']?['sha256'])",
             f"equals({CHECKS}?['reportName'],{name})",
-            "equals(body('Read_Persisted_Workbook')?['Id'],body('Read_Workbook_Identifier')?['Id'])",
-            "not(equals(body('Read_Persisted_Workbook')?['ETag'],body('Read_Workbook_Identifier')?['ETag']))",
         ), {"Reject_Workbook":terminal("Reject_Workbook","Die geprüfte Excel-Fassung konnte nicht bestätigt werden.")}),
+        "Create_Protected_Workbook":file_op(settings,"Create_Protected_Workbook","CreateFile",
+            {"folderPath":settings.draft_folder,"name":"@" + name,
+             "body":f"@base64ToBinary({REPORT}?['content'])"},"Verify_Checked_Workbook",True),
         "Read_Checked_Workbook":file_op(settings,"Read_Checked_Workbook","GetFileContentByPath",
-            {"path":draft_path,"inferContentType":True},"Verify_Checked_Workbook"),
+            {"path":draft_path,"inferContentType":True},"Create_Protected_Workbook"),
+        "Verify_Protected_Bytes":condition("Verify_Protected_Bytes","Read_Checked_Workbook",
+            f"equals(base64(body('Read_Checked_Workbook')),{REPORT}?['content'])",
+            {"Reject_Changed_Copy":terminal("Reject_Changed_Copy","Die zurückgelesene Arbeitskopie weicht vom Prüfergebnis ab.")}),
         "Save_Immutable_Release":file_op(settings,"Save_Immutable_Release","CreateFile",
-            {"folderPath":settings.release_folder,"name":"@" + name,"body":"@body('Read_Checked_Workbook')"},"Read_Checked_Workbook",True),
+            {"folderPath":settings.release_folder,"name":"@" + name,"body":"@body('Read_Checked_Workbook')"},"Verify_Protected_Bytes",True),
         "Read_Immutable_Release":file_op(settings,"Read_Immutable_Release","GetFileContentByPath",
             {"path":"@" + release_path,"inferContentType":True},"Save_Immutable_Release"),
         "Verify_Immutable_Bytes":condition("Verify_Immutable_Bytes","Read_Immutable_Release",
@@ -607,9 +611,12 @@ def publication_flow(settings):
         "Published_And_Verified":action("Published_And_Verified","Compose","Verify_Live_Pointer",inputs="@outputs('Build_Release_Manifest')"),
     })
     stages["Confirm_Active_Pointer"]["runAfter"] = {"Switch_Active_Pointer":EXPLICIT_RESULTS}
+    for step in ("Read_Current_Workbook", "Update_Protected_Workbook", "Create_Protected_Workbook",
+                 "Read_Checked_Workbook", "Save_Immutable_Release", "Read_Immutable_Release"):
+        stages[step]["runtimeConfiguration"] = {"secureData":{"properties":["inputs","outputs"]}}
     raw = definition(settings,"IT-Kosten – Gemeinsame Veröffentlichung",
         trigger(settings,"releases","GetOnUpdatedItems",expression="equals(triggerBody()?['State'],'Vorgemerkt')"),
-        stages,("sharepoint","excel","directory_users",SERVICE_CONNECTION))
+        stages,("sharepoint","directory_users",SERVICE_CONNECTION))
     targets = SharePointTargets(settings.lists["invoices"],settings.entities["invoices"],
         settings.lists["positions"],settings.entities["positions"],tuple(sorted(COMPONENTS)),tuple(sorted(CATEGORIES)),
         tuple(sorted(RECURRENCES)),settings.entities["pointer"])

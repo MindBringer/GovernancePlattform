@@ -31,7 +31,9 @@ const labels: Record<Bucket, string> = {
   open: 'Zu prüfen', pending: 'In Übernahme', failed: 'Fehler', posted: 'Veröffentlicht', closed: 'Abgeschlossen'
 };
 
-function entry(row: ReviewItem, site: string): HTMLLIElement {
+type OpenReview = (id: number, reload: () => Promise<void>) => void;
+
+function entry(row: ReviewItem, site: string, openReview: OpenReview | undefined, reload: () => Promise<void>): HTMLLIElement {
   const draft = asDraft(row);
   const number = draft?.invoice.number;
   const amount = draft?.invoice.gross_cents;
@@ -52,7 +54,10 @@ function entry(row: ReviewItem, site: string): HTMLLIElement {
   price.title = 'Rechnungsbetrag brutto';
   const badge = node('span', status(row), styles.badge);
   badge.dataset.group = group;
-  const open = link(group === 'failed' ? 'Fehler prüfen' : group === 'open' ? 'Prüfen' : 'Ansehen', href, styles.action);
+  const label = group === 'failed' ? 'Fehler prüfen' : group !== 'open' ? 'Ansehen' :
+    draft?.booking ? 'Dublette prüfen' : row.InvoiceDraft ? 'Bearbeiten & freigeben' : 'Zur Bearbeitung';
+  const open = openReview ? button(label, () => openReview(row.Id, reload), styles.action) : link(label, href, styles.action);
+  if (openReview) open.setAttribute('aria-haspopup', 'dialog');
   open.setAttribute('aria-label', open.textContent + ' · Fall ' + row.Id);
   item.append(details, price, badge, open);
   return item;
@@ -110,7 +115,8 @@ function uploader(client: ReviewClient, reload: () => Promise<void>): HTMLElemen
   return area;
 }
 
-export function renderDashboard(root: HTMLElement, client: ReviewClient, site: string, invoiceId: string, pointerId: string): void {
+export function renderDashboard(root: HTMLElement, client: ReviewClient, site: string, invoiceId: string, pointerId: string,
+  openReview?: OpenReview): void {
   const frame = node('section', '', styles.frame);
   const head = node('header', '', styles.head);
   const heading = node('div');
@@ -151,8 +157,12 @@ export function renderDashboard(root: HTMLElement, client: ReviewClient, site: s
     });
     const visible = filtered(active);
     const list = node('ul', '', styles.list);
-    visible.slice(0, limit).forEach(row => list.append(entry(row, site)));
+    visible.slice(0, limit).forEach(row => list.append(entry(row, site, openReview, load)));
     results.replaceChildren(list);
+    if (active === 'open' && visible.length) {
+      results.prepend(node('p', 'Rechts am Fall die Bearbeitung öffnen, den Beleg vergleichen und fehlende Werte ergänzen. ' +
+        'Bei älteren Fällen zuerst „Vorschlag aufbereiten“ wählen. Die Freigabe betrifft nur die Kostenübersicht.', styles.guide));
+    }
     if (active === 'failed' && visible.length) {
       results.prepend(node('p', 'Diese Fälle sind noch nicht veröffentlicht. Bitte zuerst die Ursache klären und den Bestand prüfen. ' +
         'Bei einem Übernahmefehler bleibt der Vorschlag erhalten. Den Beleg nicht erneut hochladen.', styles.error));
@@ -174,7 +184,7 @@ export function renderDashboard(root: HTMLElement, client: ReviewClient, site: s
   search.oninput = () => { limit = 8; draw(); };
   const refresh = node('button', 'Aktualisieren', styles.refresh);
   refresh.type = 'button';
-  const load = async (): Promise<void> => {
+  async function load(): Promise<void> {
     if (refresh.disabled) return;
     refresh.disabled = true;
     summary.textContent = 'Stand wird aktualisiert …';
