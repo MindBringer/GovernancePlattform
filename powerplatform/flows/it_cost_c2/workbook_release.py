@@ -60,6 +60,43 @@ def read_parts(raw):
         return {name: archive.read(name) for name in names}
 
 
+def storage_digest(parts):
+    """Hash every package part, allowing only observed SharePoint locale stamps and zero padding."""
+    digest = sha256()
+    for path, body in sorted(parts.items()):
+        if re.fullmatch(r"\[trash\]/\d{4}\.dat", path):
+            require(body.startswith(b"\xff"*4) and not body[4:].strip(b"\0"))
+            continue
+        if path == "customXml/item1.xml" and b"<ct:contentTypeSchema " in body[:128]:
+            for de, en in ((b'contentTypeName="Dokument"', b'contentTypeName="Document"'),
+                           (b'contentTypeDescription="Ein neues Dokument erstellen."',
+                            b'contentTypeDescription="Create a new document."'),
+                           (b'displayName="Inhaltstyp"', b'displayName="Content Type"'),
+                           (b'displayName="Titel"', b'displayName="Title"')):
+                body = body.replace(b" ma:"+de, b" ma:"+en)
+            body = re.sub(rb' ma:(fieldsID|versionID)="[a-f0-9]{32}"', rb' ma:\1="localized"', body)
+        elif path == "customXml/itemProps1.xml":
+            body = re.sub(rb'(<ds:datastoreItem ds:itemID=")\{[A-F0-9]{8}(?:-[A-F0-9]{4}){3}-[A-F0-9]{12}\}"',
+                          rb'\1{generated}"', body)
+        key = path.encode("utf-8")
+        digest.update(len(key).to_bytes(4, "big") + key + sha256(body).digest())
+    return digest.hexdigest()
+
+
+def verify_stored(request):
+    """Compare with the digest supplied by the preceding trusted render action."""
+    try:
+        raw = base64.b64decode(request["content"], validate=True)
+        digest = storage_digest(read_parts(raw))
+        require(digest == request["expectedStorageHash"], "Die gespeicherten Excel-Inhalte weichen ab.")
+        return {"storageHash": digest, "workbookHash": sha256(raw).hexdigest()}
+    except InvalidDecision:
+        raise
+    except Exception as exc:
+        raise InvalidDecision("Die gespeicherte Excel-Datei ist nicht lesbar.") from exc
+
+
+
 class Template:
     def parse(self, path):
         part = self.parts[path]
@@ -311,6 +348,7 @@ def render_report(request, packet, filename, asof):
         checks = {"state":"verified", "invoice":proposal["number"], "netCents":proposal["net_cents"],
                   "positions":saved.last[5]-before[5], "months":saved.last[6]-before[6], "newPeriods":added,
                   "sourceHash":packet["source"]["sha256"], "reportName":name,
+                  "storageHash":storage_digest(saved.parts),
                   "workbookHash":sha256(output).hexdigest(), "baselineHash":sha256(raw).hexdigest()}
         return {"checks":checks, "content":base64.b64encode(output).decode("ascii")}
     except InvalidDecision:

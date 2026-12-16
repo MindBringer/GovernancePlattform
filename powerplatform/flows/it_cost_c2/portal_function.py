@@ -198,7 +198,11 @@ def verify_publication(payload, graph, scope, host):
     result = {"status": "verified", "name": candidates[0]["name"], "version": observed.get("_UIVersionString"),
               "key": fingerprint([wanted["item"], packet["version"]])}
     if "existing" in payload:
-        from workbook_release import render_report
+        from workbook_release import render_report, verify_stored
+        existing = payload["existing"]
+        if isinstance(existing, dict) and "expectedStorageHash" in existing:
+            result["packet"] = verify_stored(existing)
+            return result
         if payload.get("beforeWorkbook") is not True:
             raise InvalidDecision("Für die Excel-Erstellung ist die vollständige Vorprüfung erforderlich.")
         result["packet"] = render_report(payload["existing"], packet, result["name"], datetime.now(timezone.utc).date())

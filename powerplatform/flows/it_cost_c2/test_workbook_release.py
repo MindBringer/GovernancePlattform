@@ -81,6 +81,27 @@ class WorkbookTest(unittest.TestCase):
         with self.assertRaisesRegex(InvalidDecision, "bereits"):
             apply(data, "123")
 
+    def test_sharepoint_language_changes_only(self):
+        from workbook_release import storage_digest, read_parts, verify_stored
+        generated = apply(fixture())
+        raw = base64.b64decode(generated["content"])
+        request = dict(content=generated["content"], expectedStorageHash=generated["checks"]["storageHash"])
+        self.assertEqual(verify_stored(request)["workbookHash"], generated["checks"]["workbookHash"])
+        with self.assertRaises(InvalidDecision):
+            verify_stored(dict(request, expectedStorageHash="a"*64))
+        parts = read_parts(raw)
+        parts["customXml/item1.xml"] = (b'<ct:contentTypeSchema ma:contentTypeName="Dokument" ma:versionID="'
+                                        + b'0'*32 + b'"/>')
+        digest = storage_digest(parts)
+        stored = {**parts, "customXml/item1.xml":parts["customXml/item1.xml"].replace(
+            b'Dokument', b'Document').replace(b'0'*32, b'1'*32), "[trash]/0010.dat":b"\xff"*4 + b"\0"*52}
+        self.assertEqual(storage_digest(stored), digest)
+        for key in ["xl/worksheets/sheet5.xml", "xl/workbook.xml", "customXml/item1.xml", "new.txt"]:
+            self.assertNotEqual(storage_digest({**stored, key:stored.get(key,b"")+b"!"}), digest)
+        with self.assertRaises(InvalidDecision):
+            storage_digest({**stored, "[trash]/0010.dat":b"\xff"*4 + b"hidden"})
+
+
     def test_fail_closed_and_anchored_ranges(self):
         for raw in (b"not an xlsx", fixture(True)):
             with self.assertRaises(InvalidDecision):
