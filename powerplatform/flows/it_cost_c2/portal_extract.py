@@ -11,6 +11,7 @@ from xml.etree import ElementTree as ET
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 
+import amazon_layout
 from invoice import ReviewRequired, extract, norm, telekom
 from portal_review import CONTRACT, INVOICE_FIELDS, LINE_FIELDS, bind, fingerprint, issue, normalize_number
 
@@ -401,6 +402,7 @@ def read_original(payload, source, allowed_buyers):
         raise ValueError("Source size limit exceeded")
     found, rows, source_issues, rules = {}, [], [], set()
     printed_key, period_evidence = None, {}
+    classify = classification
     method, document, original_hash, reference = "partial", "unknown", source["sha256"], "PDF"
     try:
         if payload.startswith(b"%PDF-"):
@@ -429,10 +431,21 @@ def read_original(payload, source, allowed_buyers):
                 original_hash = next((h for h in pdfs if h != source["sha256"]), source["sha256"])
                 original_text = "\n".join(pdfs[original_hash])
                 if original_hash != source["sha256"]:
-                    _, recipient = printed_buyer(pdfs[original_hash], allowed_buyers)
+                    labelled, recipient = printed_buyer(pdfs[original_hash], allowed_buyers)
                 reference = "Eingebettetes Original-PDF" if original_hash != source["sha256"] else "PDF"
                 found, rows, method = visible_vendor_pdf(contents[original_hash], original_text,
                                                           visible_header(original_text, recipient))
+                try:
+                    parsed = amazon_layout.parse(pdfs[original_hash], day)
+                    if parsed:
+                        header, rows = parsed
+                        if labelled and (not recipient or norm(recipient) != norm(header["buyer"])):
+                            source_issues.append(issue("invoice.buyer", "SOURCE_CONFLICT",
+                                "Geschäftsadresse und weitere Rechnungsanschrift unterscheiden sich."))
+                        found.update(header)
+                        method, classify = "vendor-layout", amazon_layout.classify
+                except amazon_layout.LayoutError as error:
+                    source_issues.append(issue("invoice", "SOURCE_CONFLICT", str(error)))
                 document = "invoice" if found.get("number") and re.search(r"\bRechnung", original_text, re.I) else "unknown"
             else:
                 source_issues.append(issue("invoice", "DOCUMENT_BOUNDARY", "Die Datei enthält mehrere mögliche Originale. Originale je Rechnung getrennt bereitstellen."))
@@ -446,7 +459,7 @@ def read_original(payload, source, allowed_buyers):
 
     all_rows = bool(rows)
     for row in rows:
-        category, component, repeat, key = classification(found.get("vendor"), row)
+        category, component, repeat, key = classify(found.get("vendor"), row)
         for field, value in (("category", category), ("component", component), ("recurrence", repeat)):
             if not row.get(field):
                 row[field] = value

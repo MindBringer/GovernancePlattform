@@ -1,4 +1,5 @@
 import { SPHttpClient, SPHttpClientResponse } from '@microsoft/sp-http';
+import { uploadPath, workbookLink } from './dashboardModel';
 import { Changes, Decision, makeDecision, ReviewItem, validListId } from './model';
 
 interface SharePointResult<T> { d: T }
@@ -10,7 +11,7 @@ export class ReviewClient {
   private readonly decisions: string;
   private readonly options = { headers: { Accept: 'application/json;odata=verbose', 'odata-version': '' } };
 
-  public constructor(private readonly http: SPHttpClient, site: string, reviewId: string, decisionId: string) {
+  public constructor(private readonly http: SPHttpClient, private readonly site: string, reviewId: string, decisionId: string) {
     if (!validListId(reviewId) || !validListId(decisionId) || reviewId.toLowerCase() === decisionId.toLowerCase()) {
       throw new Error('Für die Rechnungsprüfung müssen die Prüf- und Entscheidungsliste eingerichtet sein.');
     }
@@ -25,12 +26,72 @@ export class ReviewClient {
     return (await result.json() as SharePointResult<T>).d;
   }
 
-  public async cases(): Promise<ReviewItem[]> {
+  public async cases(wanted?: number): Promise<ReviewItem[]> {
     const fields = ['Id', 'Title', 'InvoiceDraft', 'ProposalData', 'ProposalVersion', 'ReviewState', 'ReviewReason',
       'ReviewSourcePreview', 'SourceInvoice', 'IntakeStatus', 'ReleaseStatus', 'Resolution', 'ActiveRequest', 'ReviewPublicationResult'];
     const values = await this.get<ItemsResult<ReviewItem>>(this.review + '/items?$select=' +
       fields.join(',') + '&$orderby=Id desc&$top=100');
-    return values.results.filter(row => !row.Title.startsWith('[TEST]'));
+    if (wanted && Number.isSafeInteger(wanted) && !values.results.some(row => row.Id === wanted)) {
+      const match = await this.get<ItemsResult<ReviewItem>>(this.review + '/items?$select=' +
+        fields.join(',') + '&$filter=Id%20eq%20' + wanted + '&$top=1');
+      values.results.push(...match.results);
+    }
+    return values.results.filter(row => !(row.Title || '').startsWith('[TEST]'));
+  }
+
+  public async overview(): Promise<ReviewItem[]> {
+    const rows: ReviewItem[] = [];
+    let before = 0;
+    for (;;) {
+      const filter = before ? '&$filter=Id%20lt%20' + before : '';
+      const page = await this.get<ItemsResult<ReviewItem>>(this.review +
+        '/items?$select=Id,Title,ReviewState,IntakeStatus,ReleaseStatus,SourceInvoice,InvoiceDraft,ProposalData,ProposalVersion' +
+        '&$orderby=Id%20desc&$top=100' + filter);
+      rows.push(...page.results.filter(row => !(row.Title || '').startsWith('[TEST]')));
+      if (page.results.length < 100) return rows;
+      const cursor = page.results[page.results.length - 1].Id;
+      if (!Number.isSafeInteger(cursor) || cursor <= 0 || (before && cursor >= before)) {
+        throw new Error('Die Prüfliste konnte nicht vollständig geladen werden.');
+      }
+      before = cursor;
+    }
+  }
+
+  public async currentWorkbook(pointerId: string): Promise<string | undefined> {
+    if (!validListId(pointerId)) return undefined;
+    try {
+      const item = await this.get<{ WorkbookPath?: string }>(
+        this.site + "/_api/web/lists(guid'" + pointerId + "')/items(1)?$select=WorkbookPath");
+      return workbookLink(this.site, item.WorkbookPath);
+    } catch {
+      return undefined;
+    }
+  }
+
+  public async canUpload(invoiceId: string): Promise<boolean> {
+    if (!validListId(invoiceId)) return false;
+    try {
+      const library = await this.get<{ EffectiveBasePermissions?: { Low: string }; RootFolder: { ServerRelativeUrl: string } }>(
+        this.site + "/_api/web/lists(guid'" + invoiceId +
+        "')?$select=EffectiveBasePermissions,RootFolder/ServerRelativeUrl&$expand=RootFolder");
+      return Boolean(Number(library.EffectiveBasePermissions?.Low) & 2) &&
+        library.RootFolder.ServerRelativeUrl === decodeURIComponent(new URL(this.site).pathname).replace(/\/$/, '') + '/Invoices';
+    } catch {
+      return false;
+    }
+  }
+
+  public async upload(file: File): Promise<void> {
+    const path = uploadPath(this.site, file.name, file.size);
+    const result = await this.http.post(path, SPHttpClient.configurations.v1, {
+      headers: { ...this.options.headers, 'Content-Type': 'application/octet-stream' }, body: file
+    });
+    if (result.ok) return;
+    if (result.status === 403) throw new Error('Dir fehlt das Recht, Belege in Invoices hinzuzufügen.');
+    if (result.status === 409 || result.status === 412 || await result.text().then(text => text.includes('-2130575257'))) {
+      throw new Error('Der Dateiname ist schon vorhanden. Bitte den bestehenden Beleg in Invoices prüfen.');
+    }
+    throw new Error('Upload nicht bestätigt. Bitte zuerst in Invoices nachsehen.');
   }
 
   public async canDecide(): Promise<boolean> {

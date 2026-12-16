@@ -6,7 +6,7 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 ROOT = Path(__file__).resolve().parents[3]
 MODULES = (
-    "portal_extract.py", "portal_function.py", "portal_inventory.py", "portal_review.py",
+    "amazon_layout.py", "portal_extract.py", "portal_function.py", "portal_inventory.py", "portal_review.py",
     "invoice.py", "proposal_packet.py", "graph_read.py", "entra_membership.py",
 )
 BOOTSTRAP = """from pathlib import Path

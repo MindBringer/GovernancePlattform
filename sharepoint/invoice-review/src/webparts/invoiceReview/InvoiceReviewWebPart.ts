@@ -1,11 +1,13 @@
 import { BaseClientSideWebPart } from '@microsoft/sp-webpart-base';
-import { IPropertyPaneConfiguration, PropertyPaneTextField } from '@microsoft/sp-property-pane';
+import { IPropertyPaneConfiguration, PropertyPaneTextField, PropertyPaneToggle } from '@microsoft/sp-property-pane';
 import { asDraft, Decision, Draft, duplicateReview, Editable, Issue, parseMoney, portalUrl, retryVersion, ReviewItem } from './model';
+import { renderDashboard } from './dashboard';
+import { requestedCase } from './dashboardModel';
 import { ReviewClient } from './reviewClient';
 import choices from './costChoices.json';
 import styles from './InvoiceReviewWebPart.module.scss';
 
-interface Properties { reviewListId: string; decisionListId: string }
+interface Properties { reviewListId: string; decisionListId: string; dashboard?: boolean; invoiceListId: string; pointerListId: string }
 type Field = [key: string, label: string, type: string, options?: readonly string[]];
 type View = { item: ReviewItem; draft?: Draft; changed: boolean; note: string; acknowledged: Set<string> };
 const headerFields: Field[] = [
@@ -67,6 +69,9 @@ export default class InvoiceReviewWebPart extends BaseClientSideWebPart<Properti
     const page = element('div', undefined, styles.page);
     const toolbar = element('div', undefined, styles.toolbar);
     toolbar.append(element('h2','Rechnungsprüfung'), button('Status aktualisieren', () => { this.watchTask(this.refresh()); }));
+    const back = element('a', 'Zur IT-Kostenübersicht');
+    back.href = this.context.pageContext.web.absoluteUrl + '/SitePages/IT-Kosten.aspx';
+    toolbar.append(back);
     page.append(toolbar, this.live);
     const layout = element('div', undefined, styles.layout);
     layout.append(this.list, this.details);
@@ -75,6 +80,12 @@ export default class InvoiceReviewWebPart extends BaseClientSideWebPart<Properti
     try {
       this.client = new ReviewClient(this.context.spHttpClient, this.context.pageContext.web.absoluteUrl,
         this.properties.reviewListId, this.properties.decisionListId);
+      if (this.properties.dashboard) {
+        renderDashboard(this.domElement, this.client, this.context.pageContext.web.absoluteUrl,
+          this.properties.invoiceListId, this.properties.pointerListId);
+        return;
+      }
+      this.view = undefined;
       this.watchTask(this.refresh());
     } catch (error) {
       this.status(error);
@@ -93,18 +104,20 @@ export default class InvoiceReviewWebPart extends BaseClientSideWebPart<Properti
     if (!this.client) return;
     const turn = ++this.revision;
     try {
-      const [items, permitted] = await Promise.all([this.client.cases(), this.client.canDecide()]);
+      const wanted = this.view?.item.Id || requestedCase(window.location.search);
+      const [items, permitted] = await Promise.all([this.client.cases(wanted), this.client.canDecide()]);
       if (turn !== this.revision) return;
       this.items = items;
       this.canDecide = permitted;
-      const selected = this.view ? items.find(row => row.Id === this.view?.item.Id) : items[0];
+      const selected = wanted ? items.find(row => row.Id === wanted) : items[0];
       if (selected && !this.view?.changed) this.select(selected, false);
       if (!selected && !this.view?.changed) {
         this.view = undefined;
         this.details.replaceChildren();
       }
       this.renderList();
-      if (!silent) this.status(items.length ? '' : 'Es liegen noch keine Rechnungen zur Prüfung vor.');
+      if (wanted && !selected) this.status('Dieser Prüffall ist nicht verfügbar. Bitte den Link oder den Zugriff prüfen.');
+      else if (!silent) this.status(items.length ? '' : 'Es liegen noch keine Rechnungen zur Prüfung vor.');
     } catch (error) {
       if (turn === this.revision) this.status(error);
     }
@@ -373,7 +386,10 @@ export default class InvoiceReviewWebPart extends BaseClientSideWebPart<Properti
   protected getPropertyPaneConfiguration(): IPropertyPaneConfiguration {
     return { pages: [{ groups: [{ groupName: 'Rechnungsprüfung', groupFields: [
       PropertyPaneTextField('reviewListId', { label: 'ID der SharePoint-Prüfliste' }),
-      PropertyPaneTextField('decisionListId', { label: 'ID der geschützten Entscheidungsliste' })
+      PropertyPaneTextField('decisionListId', { label: 'ID der geschützten Entscheidungsliste' }),
+      PropertyPaneToggle('dashboard', { label: 'IT-Kosten als Übersicht anzeigen' }),
+      PropertyPaneTextField('invoiceListId', { label: 'ID der Bibliothek Invoices' }),
+      PropertyPaneTextField('pointerListId', { label: 'ID der Veröffentlichungsliste' })
     ] }] }] };
   }
 }
