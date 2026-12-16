@@ -115,3 +115,7 @@
   .toolbar input { flex: 1; min-width: 150px; }
   .head, .drop { padding: 15px; }
 }
+
+.guide { padding: 10px 14px; background: #edf7f6; color: #174e4b; border-left: 3px solid #006a62; }
+.frame .item .action[aria-haspopup] { font-weight: 600; background: #006a62; color: white; border-color: #006a62; }
+.frame .item .action[aria-haspopup]:hover { background: #004d49; }

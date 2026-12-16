@@ -2,6 +2,14 @@
   "schemaVersion": 1,
   "ruleVersion": "IT-Kosten-1.2",
   "currency": "EUR",
+  "workbookRelease": {
+    "format": "xlsx",
+    "operation": "publication",
+    "maxWorkbookBytes": 2000000,
+    "usesGraphWrite": false,
+    "requiredChecks": ["invoice", "positions", "months", "netCents", "sourceHash", "baselineHash", "workbookHash"],
+    "verifyProtectedAndPublishedBytes": true
+  },
   "lists": {
     "review": {
       "name": "ITKostenRechnungspruefung",

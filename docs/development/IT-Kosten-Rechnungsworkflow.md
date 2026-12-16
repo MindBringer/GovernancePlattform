@@ -17,7 +17,7 @@ Auf der Seite **IT-Kosten** zeigt der Webpart die Vorgänge, die das angemeldete
 
 Ein oder mehrere Originale auswählen oder auf **Belege hochladen** ziehen. Pro Beleg eine PDF-Datei bis 32 MB oder eine XML-Datei bis 2 MB verwenden. Der Upload unter der aktuellen SharePoint-Identität ersetzt keine Datei. **Aktualisieren** lädt die Vorgänge und den Verweis auf die zuletzt geprüfte Excel-Datei erneut. Bei einem unbestätigten Upload zuerst die Bibliothek öffnen. **Prüfen** öffnet den gewählten Fall neben dem Original, auch außerhalb der jüngsten 100 Fälle.
 
-Für die Startseite das Website-Paket 1.1.1.0 installieren und denselben Webpart wie auf der Prüfseite mit `dashboard=true` einbinden. `reviewListId`, `decisionListId`, `invoiceListId` und `pointerListId` bezeichnen die lokalen Listen. Der Webpart prüft Zielordner und Hinzufügerecht. Der gültige Excel-Pfad kommt aus `WorkbookPath` des Veröffentlichungseintrags 1. Auf der Prüfseite bleibt der Übersichtsmodus aus. Der Direktlink verwendet `?fall=<Nummer>`. Die Seite erteilt keine zusätzlichen Zugriffsrechte.
+Für die Startseite das Website-Paket 1.2.0.0 installieren und denselben Webpart wie auf der Prüfseite mit `dashboard=true` einbinden. `reviewListId`, `decisionListId`, `invoiceListId` und `pointerListId` bezeichnen die lokalen Listen. Der Webpart prüft Zielordner und Hinzufügerecht. Der gültige Excel-Pfad kommt aus `WorkbookPath` des Veröffentlichungseintrags 1. Auf der Prüfseite bleibt der Übersichtsmodus aus. Der Direktlink verwendet `?fall=<Nummer>`. Die Seite erteilt keine zusätzlichen Zugriffsrechte.
 
 ## Wiederanlauf nach einem Übernahmefehler
 
@@ -63,7 +63,19 @@ Der Abgleich nach Regelstand 1.1 ignoriert führende Nullen ausschließlich bei 
 
 Bei einer ausdrücklich einmaligen Bereitstellung schlägt der Dienst bei abweichendem XML-Zeitraum den sichtbaren Leistungstag vor und zeigt beide Angaben. Die Abweichung stoppt die automatische Veröffentlichung. Eine bestätigte Bestandskopie mit widersprüchlichem Zeitraum bleibt für die Übernahme gesperrt. Die IT kann sie mit einem Klick ablehnen. Der Dienst liest die betroffenen Daten vor der Entscheidung erneut.
 
-Sowohl die Regelverarbeitung als auch die IT-Freigabe prüfen die Rechnungsnummer vor der Excel-Bearbeitung und unmittelbar vor der Übernahme erneut. Nur ein Wiederanlauf zur selben Datei und unveränderten Nummer darf bestehende Teilpositionen fortsetzen. Die SharePoint-Prüfung vergleicht anschließend alle gespeicherten Positionswerte. Das Office-Skript prüft zusätzlich die Tabellen **KostenPositionen** und **BelegAbgleich**, auch bei unterschiedlich formatierten Nummern.
+Sowohl die Regelverarbeitung als auch die IT-Freigabe prüfen die Rechnungsnummer vor der Excel-Bearbeitung und unmittelbar vor der Übernahme erneut. Nur ein Wiederanlauf zur selben Datei und unveränderten Nummer darf bestehende Teilpositionen fortsetzen. Die SharePoint-Prüfung vergleicht anschließend alle gespeicherten Positionswerte. Der Rechnungsdienst prüft zusätzlich die Tabellen **KostenPositionen** und **BelegAbgleich**, auch bei unterschiedlich formatierten Nummern.
+
+## Vom Dashboard zur Entscheidung
+
+Unter **Zu prüfen** öffnet **Bearbeiten & freigeben** den Beleg mit den Eingabefeldern in einem Dialog. Bei älteren Einträgen zunächst **Zur Bearbeitung** und dann **Vorschlag aufbereiten** wählen. Der Dialog prüft die Listenversion am Einzelabruf und verwendet dessen HTTP-ETag für den Wiederanlauf. Nach der Serverantwort erscheinen die Felder. Bei geändertem Stand neu laden. Eine Aufbereitung ersetzt keine persönliche Freigabe. Bereits veröffentlichte, abgelehnte oder in Übernahme befindliche Fälle bleiben gesperrt.
+
+Beträge in Euro eingeben, den belegten Leistungszeitraum je Position prüfen und die Kostenkategorie wählen. Bei bestätigten Abweichungen den Prüfhinweis ergänzen. **Entwurf speichern** hält den Fall offen. **Freigeben** oder **Speichern und freigeben** beauftragt die Kostenübernahme. Nur die IT-Gruppe darf entscheiden. Bei Übernahmefehlern erst Original, Bestand und aktiven Bericht abgleichen und anschließend den vorhandenen Auftrag fortsetzen.
+
+## Excel-Veröffentlichung
+
+Die Office-Scripts-Aufrufe lieferten auch bei einem parameterlosen Leseskript auf einer separaten Testmappe HTTP 502. Der Flow nutzt für die achtblättrige Vorlage die vorhandene authentifizierte Operation `publication`. Bei der Erstellung enthält `existing` den Kopiennamen und die aktive XLSX als Base64. Der Dienst verarbeitet die Datei im Arbeitsspeicher, wiederholt die Original- und Freigabeprüfung und gibt die neue Fassung mit Prüfnachweis zurück. Er erhält keine weiteren Graph-Rechte. Die Binärdaten sind im Ausführungsverlauf geschützt. Es erfolgt kein automatischer Wechsel auf ein zweites Schreibverfahren.
+
+Die Vorlage darf maximal 2.000.000 Bytes umfassen. Geänderte Tabellen, fehlende Kontrollwerte, Dubletten oder abweichende Prüfergebnisse stoppen die Veröffentlichung. Der Dienst ergänzt Positionen, Monatszuordnungen, Belegprüfung, Rechnungsmonate und Leistungsperioden. Die monatliche Planbasis bleibt eigenständig. Der Flow prüft die gespeicherte Arbeitskopie und die Veröffentlichung byteweise. Erst danach folgen die bestehenden SharePoint-Prüfungen und der bedingte Wechsel des aktiven Berichts. Bei Rücknahme zuerst neue Veröffentlichungen anhalten, Prüfnachweise sichern und die letzte bestätigte Fassung beibehalten. Das frühere Office-Skript dient dem Vergleich.
 
 ## Komponenten und Umgebungsbindung
 
@@ -73,7 +85,7 @@ Sowohl die Regelverarbeitung als auch die IT-Freigabe prüfen die Rechnungsnumme
 | Prüfoberfläche für die SharePoint-Seite | [SPFx-Quellprojekt](../../sharepoint/invoice-review/) |
 | Verpackung des Azure-Dienstes | [Service-Paket](../../powerplatform/flows/it_cost_c2/package_portal_service.py) |
 | Ereignisflows für Eingang, Entscheidung, Wiederanlauf und Veröffentlichung | [Flow-Generator](../../powerplatform/flows/it_cost_c2/build_portal_flows.py) |
-| Aktualisierung und Prüfung der Excel-Übersicht | [Office-Skript](../../powerplatform/flows/it_cost_c2/Append-CostRelease.osts.ts) |
+| Aktualisierung und Prüfung der Excel-Übersicht | [Excel-Erstellung im Rechnungsdienst](../../powerplatform/flows/it_cost_c2/workbook_release.py) |
 
 Für eine geschützte Umgebung werden sechs verschiedene SharePoint-Ziele gebunden. Dazu gehören die Test-Rechnungsbibliothek, die Test-Kostenliste, Prüffälle, Entscheidungen, Übernahmeaufträge und ein eigener Veröffentlichungsverweis. Die drei letztgenannten Listen erhalten die vorgesehenen Rollen aus dem Schema. IT darf Entscheidungen hinzufügen und lesen. Ausschließlich das Automationskonto verändert Prüfentwürfe und Übernahmeaufträge. Die Schlüsselspalten **ImportKey**, **RequestKey** und **ReleaseKey** benötigen Indizierung und eindeutige Werte. Aktivierte Versionsführung ermöglicht die Kontrolle konkurrierender Änderungen.
 

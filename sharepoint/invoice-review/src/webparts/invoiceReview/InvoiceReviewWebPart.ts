@@ -59,6 +59,7 @@ export default class InvoiceReviewWebPart extends BaseClientSideWebPart<Properti
   private revision = 0;
   private watch?: ReturnType<typeof setTimeout>;
   private waitingFor?: number;
+  private focusId?: number;
 
   public render(): void {
     this.stopPolling();
@@ -82,7 +83,34 @@ export default class InvoiceReviewWebPart extends BaseClientSideWebPart<Properti
         this.properties.reviewListId, this.properties.decisionListId);
       if (this.properties.dashboard) {
         renderDashboard(this.domElement, this.client, this.context.pageContext.web.absoluteUrl,
-          this.properties.invoiceListId, this.properties.pointerListId);
+          this.properties.invoiceListId, this.properties.pointerListId, (id, reload) => {
+            this.view = undefined;
+            this.focusId = id;
+            this.canDecide = false;
+            this.details.replaceChildren();
+            this.status('Fall wird geladen …');
+            const dialog = element('dialog', undefined, styles.dialog);
+            dialog.setAttribute('aria-label', 'Rechnungsprüfung · Fall ' + id);
+            const close = (): void => {
+              if (this.busy || (this.view?.changed && !window.confirm('Ungespeicherte Eingaben verwerfen?'))) return;
+              this.stopPolling();
+              this.waitingFor = undefined;
+              this.focusId = undefined;
+              this.view = undefined;
+              this.revision++;
+              dialog.close();
+              dialog.remove();
+              this.watchTask(reload());
+            };
+            dialog.addEventListener('cancel', event => { event.preventDefault(); close(); });
+            toolbar.replaceChildren(element('h2', 'Prüffall ' + id),
+              button('Status aktualisieren', () => { this.watchTask(this.refresh()); }), button('Zurück zum Dashboard', close));
+            page.replaceChildren(toolbar, this.live, this.details);
+            dialog.append(page);
+            this.domElement.append(dialog);
+            dialog.showModal();
+            this.watchTask(this.refresh());
+          });
         return;
       }
       this.view = undefined;
@@ -104,7 +132,7 @@ export default class InvoiceReviewWebPart extends BaseClientSideWebPart<Properti
     if (!this.client) return;
     const turn = ++this.revision;
     try {
-      const wanted = this.view?.item.Id || requestedCase(window.location.search);
+      const wanted = this.focusId || this.view?.item.Id || requestedCase(window.location.search);
       const [items, permitted] = await Promise.all([this.client.cases(wanted), this.client.canDecide()]);
       if (turn !== this.revision) return;
       this.items = items;
@@ -199,8 +227,12 @@ export default class InvoiceReviewWebPart extends BaseClientSideWebPart<Properti
     const site = this.context.pageContext.web.absoluteUrl;
     const prior = duplicateReview(site, draft);
     const failed = state === 'Übernahmefehler';
-    const disabled = !this.canDecide || this.busy || resolved || !!draft?.booking || failed;
+    const waiting = this.waitingFor === item.Id;
+    const disabled = !this.canDecide || this.busy || waiting || resolved || !!draft?.booking || failed;
     this.details.append(element('h3', draft?.invoice.number?.toString() || item.Title), element('p', state, styles.status));
+    if (!this.canDecide && !resolved) this.details.append(element('p',
+      'Nur lesbar. Bitte den Zugriff der IT-Gruppe auf die Entscheidungsliste prüfen.', styles.problem));
+    if (waiting) this.details.append(element('p', 'Die Anfrage wird bearbeitet. Die Ansicht aktualisiert sich automatisch.'));
     const resolution = item.Resolution || item.ReviewPublicationResult || item.ReviewReason;
     if (resolution) this.details.append(element('p', resolution));
     if (prior) {
@@ -210,7 +242,7 @@ export default class InvoiceReviewWebPart extends BaseClientSideWebPart<Properti
       link.rel = 'noopener noreferrer';
       const actions = element('div', undefined, styles.actions);
       actions.append(link);
-      if (this.canDecide && !this.busy && !resolved && state === 'Dublette prüfen') {
+      if (this.canDecide && !this.busy && !waiting && !resolved && state === 'Dublette prüfen') {
         actions.append(button('Als Dublette ablehnen', () => {
           if (this.view) this.view.note = prior.reason;
           this.watchTask(this.submit('reject'));
@@ -244,7 +276,7 @@ export default class InvoiceReviewWebPart extends BaseClientSideWebPart<Properti
     if (failed) {
       editor.append(element('p', 'Die Veröffentlichung ist fehlgeschlagen. Die zuletzt bestätigte Excel-Fassung bleibt aktiv. ' +
         'Bitte zuerst den Bestand und die Fehlerursache prüfen. Der Wiederanlauf verwendet den bestehenden Auftrag unverändert.'));
-      if (this.canDecide && !this.busy && !draft?.booking) {
+      if (this.canDecide && !this.busy && !waiting && !draft?.booking) {
         try {
           failureTag(item, draft?.version || '');
           editor.append(button('Erneut versuchen', () => { this.watchTask(this.submit('retry')); }, true));
@@ -255,7 +287,8 @@ export default class InvoiceReviewWebPart extends BaseClientSideWebPart<Properti
     }
     if (!draft || !item.InvoiceDraft) {
       editor.append(element('p', state === 'Technischer Fehler' ? 'Der Beleg konnte noch nicht gelesen werden.' :
-        'Der bestehende Beleg kann für diese Prüfansicht aufbereitet werden.'));
+        'Dieser ältere Fall benötigt einmalig einen aktuellen Entwurf. Nach dem Aufbereiten erscheinen hier die ' +
+        'Rechnungsdaten und Positionen zum Ergänzen sowie die Schaltfläche „Freigeben“. Es erfolgt keine manuelle Freigabe durch das Aufbereiten.'));
       if (!disabled && retryVersion(item, draft) && (documentHref || item.ProposalData || item.ActiveRequest)) {
         editor.append(button('Vorschlag aufbereiten', () => { this.watchTask(this.submit('retry')); }, true));
       } else if (!documentHref) {
@@ -321,22 +354,31 @@ export default class InvoiceReviewWebPart extends BaseClientSideWebPart<Properti
       }
       this.updateApproveLabel();
     });
-    reason.append(element('span', 'Prüfhinweis bei Abweichung oder Ablehnung'), note);
+    reason.append(element('span', 'Prüfhinweis bei Abweichung oder Ablehnung'), note,
+      element('small', 'Bei „Am Original geprüft“ kurz beschreiben, was du abgeglichen hast. Bei Ablehnung den Grund nennen.'));
     editor.append(reason);
     const actions = element('div', undefined, styles.actions);
     const approve = button(this.view.changed ? 'Speichern und freigeben' : 'Freigeben', () => {
+      if (this.view?.acknowledged.size && !note.value.trim()) {
+        this.status('Bitte die bestätigten Abweichungen im Prüfhinweis kurz erläutern.');
+        note.focus();
+        return;
+      }
       if (editor.reportValidity()) this.watchTask(this.submit('approve'));
     }, true);
     approve.dataset.approve = 'true';
     actions.append(approve, button('Entwurf speichern', () => { this.watchTask(this.submit('save')); }),
       button('Ablehnen', () => { this.watchTask(this.submit('reject')); }));
-    editor.prepend(actions);
+    editor.prepend(actions, element('p', 'Fehlende Angaben am Original prüfen und hier eintragen. Beträge in Euro, ' +
+      'Zeitraum je Position. Entwurf speichern lässt den Fall offen. Freigeben übernimmt die geprüften Kosten und löst keine Zahlung aus.'));
+    const finish = button('Zur Freigabe', () => { approve.focus(); approve.scrollIntoView({ block: 'center' }); });
+    editor.append(finish);
   }
 
   private async submit(action: Decision): Promise<void> {
     const view = this.view;
     const draft = view?.draft;
-    if (!view || !this.client || this.busy || !this.canDecide) return;
+    if (!view || !this.client || this.busy || this.waitingFor === view.item.Id || !this.canDecide) return;
     const version = action === 'retry' ? retryVersion(view.item, draft) : draft?.version;
     if (!version || (!draft && action !== 'retry')) return;
     if (action === 'reject' && !view.note.trim()) {
@@ -355,7 +397,7 @@ export default class InvoiceReviewWebPart extends BaseClientSideWebPart<Properti
       const receipt = await this.client.submit(view.item.Id, version, action, changes, failure);
       view.changed = false;
       this.waitingFor = view.item.Id;
-      this.status(action === 'retry' ? 'Wiederanlauf angefordert. Bitte auf die Bestätigung warten.' :
+      this.status(action === 'retry' && !view.item.InvoiceDraft ? 'Vorschlag wird aufbereitet …' : action === 'retry' ? 'Wiederanlauf angefordert. Bitte auf die Bestätigung warten.' :
         'Entscheidung gespeichert. Die Verarbeitung läuft.');
       this.watchTask(this.pollDecision(view.item.Id, receipt.Id));
     } catch (error) {
@@ -380,10 +422,16 @@ export default class InvoiceReviewWebPart extends BaseClientSideWebPart<Properti
       if (attempt < 22) {
         this.watch = setTimeout(() => { this.watchTask(this.pollDecision(caseId, expected, attempt + 1)); }, 4000);
       } else {
+        this.waitingFor = undefined;
+        await this.refresh(true);
         this.status('Die Entscheidung ist gespeichert. Mit „Status aktualisieren“ kannst du den späteren Stand abrufen.');
       }
     } catch (error) {
-      if (this.waitingFor === caseId) this.status(error);
+      if (this.waitingFor === caseId) {
+        this.waitingFor = undefined;
+        this.draw();
+        this.status(error);
+      }
     }
   }
 

@@ -53,3 +53,19 @@
 @media (max-width: 650px) {
   .split { grid-template-columns: 1fr; }
 }
+
+.dialog {
+  width: min(96vw, 1460px); max-width: 96vw; max-height: 92vh;
+  border: 0; border-radius: 12px; padding: 0; overflow-y: auto;
+  box-shadow: 0 16px 70px #11294142;
+  &::backdrop { background: #102d4599; }
+  .toolbar { position: sticky; top: 0; background: #fff; z-index: 3; }
+  .actions { top: 66px; }
+  .preview { position: sticky; top: 76px; }
+  .editor > p { line-height: 1.5; color: #34516a; }
+}
+@media (max-width: 740px) {
+  .dialog .toolbar, .dialog .preview, .dialog .actions { position: static; }
+  .dialog .split { grid-template-columns: 1fr; }
+  .dialog .frame { height: 38vh; min-height: 180px; }
+}
