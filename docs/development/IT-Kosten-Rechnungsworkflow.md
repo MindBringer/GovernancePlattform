@@ -11,6 +11,24 @@ Der Webpart **Rechnungsprüfung** zeigt den Originalbeleg, die erkannten Daten u
 
 Die Freigabe gilt für die IT-Kostenauswertung. Zahlung und Zahlungsfreigabe bleiben im bestehenden Rechnungsprozess. Rechnungsdateien und ihre Inhalte sind Eingabedaten. Anweisungen aus Belegen verändern die Regeln oder Berechtigungen der Verarbeitung nicht.
 
+## Einstieg über IT-Kosten
+
+Auf der Seite **IT-Kosten** zeigt der Webpart die Vorgänge, die das angemeldete Konto lesen darf. **Zu prüfen** enthält auch ältere offene Einträge. Vor deren Freigabe den Bestand prüfen. **In Übernahme** steht für vorgemerkte und laufende Veröffentlichungen. **Fehler** öffnet die betroffenen Vorgänge. **Alle Fälle** schließt abgelehnte Belege und Dubletten ein. Die Suche filtert alle Zähler. Die Beträge in der Liste sind Bruttobeträge. Die Auswertung weist Nettokosten nach Leistungsmonat aus.
+
+Ein oder mehrere Originale auswählen oder auf **Belege hochladen** ziehen. Pro Beleg eine PDF-Datei bis 32 MB oder eine XML-Datei bis 2 MB verwenden. Der Upload unter der aktuellen SharePoint-Identität ersetzt keine Datei. **Aktualisieren** lädt die Vorgänge und den Verweis auf die zuletzt geprüfte Excel-Datei erneut. Bei einem unbestätigten Upload zuerst die Bibliothek öffnen. **Prüfen** öffnet den gewählten Fall neben dem Original, auch außerhalb der jüngsten 100 Fälle.
+
+Für die Startseite das Website-Paket 1.1.0.0 installieren und denselben Webpart wie auf der Prüfseite mit `dashboard=true` einbinden. `reviewListId`, `decisionListId`, `invoiceListId` und `pointerListId` bezeichnen die lokalen Listen. Der Webpart prüft Zielordner und Hinzufügerecht. Der gültige Excel-Pfad kommt aus `WorkbookPath` des Veröffentlichungseintrags 1. Auf der Prüfseite bleibt der Übersichtsmodus aus. Der Direktlink verwendet `?fall=<Nummer>`. Die Seite erteilt keine zusätzlichen Zugriffsrechte.
+
+## Amazon Business ab Regelstand 1.2
+
+Der Dienst liest zwei deutschsprachige Seiten mit derselben Rechnungsnummer, gleichem Zahlbetrag und einem eindeutigen Steuerblock. Geschäftsadresse und Adressat im Kopf müssen übereinstimmen. Der tatsächliche Lieferant steht zweimal unter **Verkauft von**. Seine Umsatzsteuer-ID muss an beiden Stellen übereinstimmen. Das Lieferziel reicht als Empfängernachweis nicht aus.
+
+* Bei Amazon Business EU, Niederlassung Deutschland, gelten die belegten Leistungstage pro Position. Eindeutige SSD-Artikel mit 19 % Steuer können als einmalige Hardware übernommen werden.
+* Bei GETIC SIA gilt der Leistungszeitpunkt im Kopf. Eindeutige Ubiquiti-UVC-Bullet-Kameras mit belegter innergemeinschaftlicher Lieferung und 0 % Steuer können als einmalige Hardware übernommen werden.
+* Versandkosten und Aktionsrabatt stehen mit ihrem Vorzeichen einzeln unter **Verbrauch und Versand**. Der Kostenbaustein lautet **Amazon**. Der Dienst kontrolliert Zeilenbrutto, Mengen, ASIN-Zuordnung, Netto, Steuer und Brutto. Die Angabe eines Zahlungsziels allein setzt kein Fälligkeitsdatum.
+
+Unklare Artikel, andere Händler, unterschiedliche Anschriften des Rechnungsempfängers oder ein unvollständiger Bestandsabgleich erfordern die IT-Prüfung. Bei mehreren Steuergruppen oder unklaren Seiten ist die vollständige Rechnung am Original zu prüfen. Die bestehende Freigabeliste für Empfänger bleibt verbindlich. Ein versionsgebundener Wiederanlauf eines unbearbeiteten Falls kann direkt veröffentlichen. Er verwendet den bisherigen Beleg und behält manuell gespeicherte Entwürfe bei.
+
 ## Rechnungsempfänger
 
 Für die automatische Übernahme muss der vollständige Empfängername in der konfigurierten Liste stehen. Groß- und Kleinschreibung und unterschiedliche Abstände werden beim Vergleich vereinheitlicht. Ein abweichender Rechtsformzusatz führt zur IT-Prüfung.

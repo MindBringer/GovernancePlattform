@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "ruleVersion": "IT-Kosten-1.1",
+  "ruleVersion": "IT-Kosten-1.2",
   "currency": "EUR",
   "lists": {
     "review": {
